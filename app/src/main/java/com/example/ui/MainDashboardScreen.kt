@@ -25,6 +25,8 @@ import androidx.compose.material.icons.filled.Leaderboard
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.Savings
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CardDefaults
@@ -53,6 +55,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.KasCategory
 import com.example.data.TransactionEntity
 import com.example.data.TransactionType
+import com.example.data.formatRupiahCompact
 import com.example.ui.components.MonthlyCashflowBarChart
 import com.example.ui.components.RealtimeBalanceCard
 import com.example.ui.components.TransactionItemCard
@@ -68,8 +71,14 @@ fun MainDashboardScreen(
     transactionViewModel: TransactionViewModel,
     monthlyTrendPoints: List<MonthlyTrendPoint> = emptyList(),
     showQuickActionsAndChart: Boolean = true,
+    goalsCount: Int = 0,
+    goalsCollectedAmount: Long = 0L,
+    isAppLockEnabled: Boolean = false,
     onQuickIuranClick: () -> Unit = {},
+    onOpenHistoryClick: () -> Unit = {},
     onOpenReportsClick: () -> Unit = {},
+    onOpenGoalsClick: () -> Unit = {},
+    onOpenSecurityClick: () -> Unit = {},
     onExportPdfClick: () -> Unit = {},
     onAddTransactionClick: () -> Unit = {},
     onTransactionClick: (TransactionEntity) -> Unit = {},
@@ -94,11 +103,17 @@ fun MainDashboardScreen(
         hasActiveFilter = hasActiveFilter,
         monthlyTrendPoints = monthlyTrendPoints,
         showQuickActionsAndChart = showQuickActionsAndChart,
+        goalsCount = goalsCount,
+        goalsCollectedAmount = goalsCollectedAmount,
+        isAppLockEnabled = isAppLockEnabled,
         onFilterTypeChange = { transactionViewModel.setFilterType(it) },
         onCategoryFilterChange = { transactionViewModel.setCategoryFilter(it) },
         onResetFilters = { transactionViewModel.resetFilters() },
         onQuickIuranClick = onQuickIuranClick,
+        onOpenHistoryClick = onOpenHistoryClick,
         onOpenReportsClick = onOpenReportsClick,
+        onOpenGoalsClick = onOpenGoalsClick,
+        onOpenSecurityClick = onOpenSecurityClick,
         onExportPdfClick = onExportPdfClick,
         onAddTransactionClick = onAddTransactionClick,
         onTransactionClick = onTransactionClick,
@@ -115,11 +130,17 @@ fun MainDashboardContent(
     hasActiveFilter: Boolean,
     monthlyTrendPoints: List<MonthlyTrendPoint>,
     showQuickActionsAndChart: Boolean = true,
+    goalsCount: Int = 0,
+    goalsCollectedAmount: Long = 0L,
+    isAppLockEnabled: Boolean = false,
     onFilterTypeChange: (FilterType) -> Unit,
     onCategoryFilterChange: (String?) -> Unit,
     onResetFilters: () -> Unit,
     onQuickIuranClick: () -> Unit,
+    onOpenHistoryClick: () -> Unit = {},
     onOpenReportsClick: () -> Unit,
+    onOpenGoalsClick: () -> Unit = {},
+    onOpenSecurityClick: () -> Unit = {},
     onExportPdfClick: () -> Unit,
     onAddTransactionClick: () -> Unit,
     onTransactionClick: (TransactionEntity) -> Unit,
@@ -244,6 +265,119 @@ fun MainDashboardContent(
                     }
                 }
             }
+
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedCard(
+                        onClick = onOpenGoalsClick,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("quick_goals_button"),
+                        colors = CardDefaults.outlinedCardColors(
+                            containerColor = MaterialTheme.colorScheme.surface
+                        ),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)),
+                        shape = RoundedCornerShape(18.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(MaterialTheme.colorScheme.primaryContainer),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Savings,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Target Dana",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (goalsCount > 0) {
+                                        "$goalsCount kantong • ${formatRupiahCompact(goalsCollectedAmount)}"
+                                    } else {
+                                        "Kantong Goals • acara/kado"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    OutlinedCard(
+                        onClick = onOpenSecurityClick,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("quick_security_button"),
+                        colors = CardDefaults.outlinedCardColors(
+                            containerColor = MaterialTheme.colorScheme.surface
+                        ),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)),
+                        shape = RoundedCornerShape(18.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(MaterialTheme.colorScheme.primaryContainer),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Security,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Kunci PIN",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (isAppLockEnabled) {
+                                        "Aktif (PIN / Biometrik)"
+                                    } else {
+                                        "Sidik jari & kunci"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isAppLockEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // 3. Recent Transactions Header
@@ -270,20 +404,41 @@ fun MainDashboardContent(
                     )
                 }
 
-                Surface(
-                    onClick = onExportPdfClick,
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.78f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)),
-                    shape = RoundedCornerShape(20.dp)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "Ekspor PDF",
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                    )
+                    Surface(
+                        onClick = onOpenHistoryClick,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier.testTag("open_full_history_button")
+                    ) {
+                        Text(
+                            text = "Riwayat",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
+
+                    Surface(
+                        onClick = onExportPdfClick,
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.78f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)),
+                        shape = RoundedCornerShape(20.dp)
+                    ) {
+                        Text(
+                            text = "PDF & Poster",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
                 }
             }
         }

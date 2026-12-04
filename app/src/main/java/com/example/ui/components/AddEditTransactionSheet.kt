@@ -1,6 +1,13 @@
 package com.example.ui.components
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -9,6 +16,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -35,6 +43,11 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.rounded.CalendarToday
+import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Receipt
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DatePicker
@@ -46,6 +59,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -60,14 +74,19 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -75,14 +94,21 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import com.example.data.KasCategory
+import com.example.data.ReceiptImageStorage
 import com.example.data.TransactionEntity
 import com.example.data.TransactionType
 import com.example.data.formatRupiah
+import com.example.security.KasSecurityManager
 import com.example.ui.theme.kasExpenseColor
 import com.example.ui.theme.kasExpenseContainer
 import com.example.ui.theme.kasIncomeColor
 import com.example.ui.theme.kasIncomeContainer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -103,7 +129,17 @@ fun AddEditTransactionSheet(
         dateMillis: Long,
         personName: String,
         notes: String
-    ) -> Unit
+    ) -> Unit = { _, _, _, _, _, _, _ -> },
+    onSaveWithReceipt: ((
+        type: TransactionType,
+        title: String,
+        amount: Long,
+        category: String,
+        dateMillis: Long,
+        personName: String,
+        notes: String,
+        receiptUri: String
+    ) -> Unit)? = null
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -116,6 +152,7 @@ fun AddEditTransactionSheet(
             showHeader = true,
             onDismiss = onDismiss,
             onSave = onSave,
+            onSaveWithReceipt = onSaveWithReceipt,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
@@ -198,8 +235,20 @@ fun AddTransactionFormContent(
         personName: String,
         notes: String
     ) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onSaveWithReceipt: ((
+        type: TransactionType,
+        title: String,
+        amount: Long,
+        category: String,
+        dateMillis: Long,
+        personName: String,
+        notes: String,
+        receiptUri: String
+    ) -> Unit)? = null
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val isEditMode = initialTransaction != null
 
     var selectedType by remember(initialTransaction) {
@@ -226,6 +275,96 @@ fun AddTransactionFormContent(
 
     var notesText by remember(initialTransaction) {
         mutableStateOf(initialTransaction?.notes ?: "")
+    }
+
+    var receiptUri by remember(initialTransaction) {
+        mutableStateOf(initialTransaction?.receiptUri ?: "")
+    }
+    var receiptPreviewBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var receiptLoadAttempted by remember(receiptUri) { mutableStateOf(false) }
+    var pendingCameraFile by remember { mutableStateOf<File?>(null) }
+    var mediaErrorNote by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(receiptUri) {
+        receiptLoadAttempted = false
+        receiptPreviewBitmap = if (receiptUri.isNotBlank()) {
+            withContext(Dispatchers.IO) {
+                ReceiptImageStorage.loadBitmap(context, receiptUri, 540)
+            }
+        } else {
+            null
+        }
+        receiptLoadAttempted = true
+    }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        KasSecurityManager.endExternalFlow()
+        if (uri != null) {
+            mediaErrorNote = null
+            scope.launch {
+                val savedPath = withContext(Dispatchers.IO) {
+                    ReceiptImageStorage.saveReceiptFromUri(context, uri)
+                }
+                if (savedPath != null) {
+                    receiptUri = savedPath
+                } else {
+                    mediaErrorNote = "Gagal memproses foto dari galeri."
+                }
+            }
+        }
+    }
+
+    val takePictureLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success ->
+        KasSecurityManager.endExternalFlow()
+        val file = pendingCameraFile
+        pendingCameraFile = null
+        if (success && file != null && file.exists()) {
+            mediaErrorNote = null
+            scope.launch {
+                val savedPath = withContext(Dispatchers.IO) {
+                    ReceiptImageStorage.saveReceiptFromFile(context, file)
+                        .also { file.delete() }
+                }
+                if (savedPath != null) {
+                    receiptUri = savedPath
+                } else {
+                    mediaErrorNote = "Gagal menyimpan foto struk dari kamera."
+                }
+            }
+        } else {
+            file?.delete()
+        }
+    }
+
+    fun launchCameraCapture() {
+        runCatching {
+            val file = ReceiptImageStorage.createCameraCaptureTempFile(context)
+            val uri = ReceiptImageStorage.getCameraCaptureUri(context, file)
+            pendingCameraFile = file
+            KasSecurityManager.beginExternalFlow()
+            takePictureLauncher.launch(uri)
+        }.onFailure {
+            KasSecurityManager.endExternalFlow()
+            pendingCameraFile?.delete()
+            pendingCameraFile = null
+            mediaErrorNote = "Kamera tidak tersedia di perangkat ini."
+        }
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            mediaErrorNote = null
+            launchCameraCapture()
+        } else {
+            KasSecurityManager.endExternalFlow()
+            mediaErrorNote = "Izin kamera ditolak. Anda tetap dapat melampirkan foto dari Galeri."
+        }
     }
 
     var selectedDateMillis by remember(initialTransaction) {
@@ -795,6 +934,199 @@ fun AddTransactionFormContent(
             colors = fieldColors
         )
 
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // 8. Receipt Photo Attachment (Camera / Gallery Photo Picker)
+        Text(
+            text = "Foto Bukti Nota / Struk (Opsional)",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+
+        OutlinedCard(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("receipt_attachment_card"),
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                val previewBmp = receiptPreviewBitmap
+                if (receiptUri.isNotBlank() && previewBmp != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(160.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                    ) {
+                        Image(
+                            bitmap = previewBmp.asImageBitmap(),
+                            contentDescription = "Pratinjau Foto Bukti Nota",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        Surface(
+                            onClick = { receiptUri = "" },
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.92f),
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(8.dp)
+                                .testTag("remove_receipt_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Delete,
+                                contentDescription = "Hapus Foto Nota",
+                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier
+                                    .padding(8.dp)
+                                    .size(18.dp)
+                            )
+                        }
+                    }
+                } else if (receiptUri.isNotBlank()) {
+                    val isMissing = receiptLoadAttempted
+                    Surface(
+                        color = if (isMissing) {
+                            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)
+                        } else {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag(if (isMissing) "edit_receipt_missing_notice" else "edit_receipt_loading_notice")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = if (isMissing) Icons.Rounded.Info else Icons.Rounded.Receipt,
+                                    contentDescription = null,
+                                    tint = if (isMissing) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = if (isMissing) {
+                                        "File foto struk (${receiptUri.substringAfterLast('/')}) tidak ada di perangkat ini. Unggah ulang atau hapus tautan."
+                                    } else {
+                                        "Memeriksa foto nota..."
+                                    },
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            TextButton(onClick = { receiptUri = "" }) {
+                                Text("Hapus", color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            val hasPerm = ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.CAMERA
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (hasPerm) {
+                                launchCameraCapture()
+                            } else {
+                                KasSecurityManager.beginExternalFlow()
+                                runCatching {
+                                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                }.onFailure {
+                                    KasSecurityManager.endExternalFlow()
+                                    mediaErrorNote = "Gagal meminta izin kamera."
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("attach_receipt_camera_button"),
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CameraAlt,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Kamera",
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            KasSecurityManager.beginExternalFlow()
+                            runCatching {
+                                photoPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            }.onFailure {
+                                KasSecurityManager.endExternalFlow()
+                                mediaErrorNote = "Pemilih galeri tidak tersedia pada perangkat ini."
+                            }
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("attach_receipt_gallery_button"),
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PhotoLibrary,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Galeri",
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                if (mediaErrorNote != null) {
+                    Text(
+                        text = mediaErrorNote ?: "",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        }
+
         if (errorMessage != null) {
             Spacer(modifier = Modifier.height(8.dp))
             Text(
@@ -807,7 +1139,7 @@ fun AddTransactionFormContent(
 
         Spacer(modifier = Modifier.height(22.dp))
 
-        // 8. Submit Button
+        // 9. Submit Button
         Button(
             onClick = {
                 val amount = amountText.toLongOrNull()
@@ -820,15 +1152,28 @@ fun AddTransactionFormContent(
                     return@Button
                 }
 
-                onSave(
-                    selectedType,
-                    titleText.trim(),
-                    amount,
-                    selectedCategory,
-                    selectedDateMillis,
-                    personNameText.trim(),
-                    notesText.trim()
-                )
+                if (onSaveWithReceipt != null) {
+                    onSaveWithReceipt(
+                        selectedType,
+                        titleText.trim(),
+                        amount,
+                        selectedCategory,
+                        selectedDateMillis,
+                        personNameText.trim(),
+                        notesText.trim(),
+                        receiptUri
+                    )
+                } else {
+                    onSave(
+                        selectedType,
+                        titleText.trim(),
+                        amount,
+                        selectedCategory,
+                        selectedDateMillis,
+                        personNameText.trim(),
+                        notesText.trim()
+                    )
+                }
             },
             modifier = Modifier
                 .fillMaxWidth()

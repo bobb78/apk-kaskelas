@@ -62,25 +62,25 @@ jobs:
       - name: Prepare Release APK
         run: |
           mkdir -p release-assets
-          cp app/build/outputs/apk/debug/app-debug.apk release-assets/KasKelas-v1.0.apk
-          ls -lh release-assets/KasKelas-v1.0.apk
+          cp app/build/outputs/apk/debug/app-debug.apk release-assets/KasKelas-v2.0.0.apk
+          ls -lh release-assets/KasKelas-v2.0.0.apk
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.${{ github.run_number }}
-          name: Kas Kelas v1.0 (Build ${{ github.run_number }})
+          tag_name: v2.0.${{ github.run_number }}
+          name: Kas Kelas v2.0.0 (Build ${{ github.run_number }})
           make_latest: true
           body: |
-            ## Kas Kelas v1.0
+            ## Kas Kelas v2.0.0
 
-            Unduh file **KasKelas-v1.0.apk** di bagian **Assets** di bawah untuk langsung menginstal aplikasi di Android.
+            Unduh file **KasKelas-v2.0.0.apk** di bagian **Assets** di bawah untuk langsung menginstal aplikasi di Android.
 
             ### Cara Install di HP Android:
-            1. Unduh file `KasKelas-v1.0.apk`.
+            1. Unduh file `KasKelas-v2.0.0.apk`.
             2. Buka file `.apk` tersebut dari Notification bar atau File Manager.
             3. Jika diminta izin, aktifkan **Izinkan dari sumber ini (Install unknown apps)** lalu tekan **Install**.
           files: |
-            release-assets/KasKelas-v1.0.apk
+            release-assets/KasKelas-v2.0.0.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -9,15 +9,25 @@ import com.example.backup.DriveAuthExpiredException
 import com.example.backup.DriveBackupManager
 import com.example.backup.DriveBackupSettings
 import com.example.backup.RestoreMode
+import com.example.data.GoalContributionEntity
+import com.example.data.GoalEntity
 import com.example.data.KasCategory
 import com.example.data.KasDatabase
 import com.example.data.KasRepository
+import com.example.data.PdfSignatureData
 import com.example.data.TransactionEntity
 import com.example.data.TransactionType
 import com.example.data.formatRupiah
+import com.example.reminder.CrossMonthDuesSummary
+import com.example.reminder.DuesMatrixCalculator
 import com.example.reminder.KasReminderManager
+import com.example.reminder.MemberDuesMatrixRow
 import com.example.reminder.ReminderSettings
 import com.example.reminder.UnpaidSummary
+import com.example.reminder.WeekCellStatus
+import com.example.reminder.YearMonthKey
+import com.example.security.AppLockSettings
+import com.example.security.KasSecurityManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -123,14 +133,58 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
 
     val unpaidSummary: StateFlow<UnpaidSummary>
 
+    // Cross-month weekly dues matrix
+    private val _selectedMatrixMonth = MutableStateFlow(YearMonthKey.fromMillis(System.currentTimeMillis()))
+    val selectedMatrixMonth: StateFlow<YearMonthKey> = _selectedMatrixMonth
+    val crossMonthDuesSummary: StateFlow<CrossMonthDuesSummary>
+
+    // Savings Goals / Target Dana (separate from daily cash)
+    val allGoals: StateFlow<List<GoalEntity>>
+    val allGoalContributions: StateFlow<List<GoalContributionEntity>>
+    val totalGoalsCollected: StateFlow<Long>
+
+    // Undo delete cache
+    private val _lastDeletedTransaction = MutableStateFlow<TransactionEntity?>(null)
+
+    // PDF Digital Signatures
+    private val _pdfSignatures = MutableStateFlow(PdfSignatureData())
+    val pdfSignatures: StateFlow<PdfSignatureData> = _pdfSignatures
+
+    // Security App Lock
+    private val _lockSettings = MutableStateFlow(KasSecurityManager.getSettings(application))
+    val lockSettings: StateFlow<AppLockSettings> = _lockSettings
+
+    private val _isAppLocked = MutableStateFlow(KasSecurityManager.getSettings(application).lockEnabled)
+    val isAppLocked: StateFlow<Boolean> = _isAppLocked
+
     init {
         val database = KasDatabase.getDatabase(application, viewModelScope)
-        repository = KasRepository(database.transactionDao())
+        repository = KasRepository(database.transactionDao(), database.goalDao())
 
         allTransactions = repository.allTransactions.stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = emptyList()
+        )
+
+        allGoals = repository.allGoals.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList()
+        )
+
+        allGoalContributions = repository.allGoalContributions.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList()
+        )
+
+        totalGoalsCollected = allGoals.combine(MutableStateFlow(Unit)) { list, _ ->
+            list.sumOf { it.currentAmount }
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = 0L
         )
 
         unpaidSummary = combine(_studentRoster, allTransactions) { roster, txList ->
@@ -141,6 +195,29 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
             initialValue = KasReminderManager.computeUnpaidMembersForMonth(
                 roster = _studentRoster.value,
                 transactions = emptyList()
+            )
+        )
+
+        crossMonthDuesSummary = combine(
+            _studentRoster,
+            allTransactions,
+            _reminderSettings,
+            _selectedMatrixMonth
+        ) { roster, txList, settings, activeMonth ->
+            DuesMatrixCalculator.calculate(
+                roster = roster,
+                transactions = txList,
+                monthlyTargetAmount = settings.monthlyTargetAmount,
+                activeMonth = activeMonth
+            )
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = DuesMatrixCalculator.calculate(
+                roster = _studentRoster.value,
+                transactions = emptyList(),
+                monthlyTargetAmount = _reminderSettings.value.monthlyTargetAmount,
+                activeMonth = _selectedMatrixMonth.value
             )
         )
 
@@ -372,6 +449,22 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
         selectedCategoryFilter.value = category
     }
 
+    fun filterByCategory(category: KasCategory?) {
+        selectedCategoryFilter.value = category?.name
+    }
+
+    fun filterHistoryByCategory(
+        category: KasCategory?,
+        source: List<TransactionEntity> = allTransactions.value
+    ): List<TransactionEntity> {
+        if (category == null) return source
+        return source.filter { tx ->
+            KasCategory.fromString(tx.category) == category ||
+                tx.category.equals(category.name, ignoreCase = true) ||
+                tx.category.equals(category.displayName, ignoreCase = true)
+        }
+    }
+
     fun resetFilters() {
         searchQuery.value = ""
         selectedFilterType.value = FilterType.ALL
@@ -394,7 +487,8 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
         category: String,
         dateMillis: Long = System.currentTimeMillis(),
         personName: String = "",
-        notes: String = ""
+        notes: String = "",
+        receiptUri: String = ""
     ) {
         viewModelScope.launch {
             val entity = TransactionEntity(
@@ -404,7 +498,8 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
                 category = category,
                 dateMillis = dateMillis,
                 personName = personName.trim(),
-                notes = notes.trim()
+                notes = notes.trim(),
+                receiptUri = receiptUri
             )
             repository.insert(entity)
             DriveBackupManager.scheduleDebouncedBackupOnDataChange(getApplication())
@@ -419,10 +514,209 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteTransaction(transaction: TransactionEntity) {
+        _lastDeletedTransaction.value = transaction
         viewModelScope.launch {
             repository.delete(transaction)
             DriveBackupManager.scheduleDebouncedBackupOnDataChange(getApplication())
         }
+    }
+
+    fun undoLastDelete(onRestored: (TransactionEntity) -> Unit = {}) {
+        val toRestore = _lastDeletedTransaction.value ?: return
+        _lastDeletedTransaction.value = null
+        viewModelScope.launch {
+            repository.restoreTransaction(toRestore)
+            DriveBackupManager.scheduleDebouncedBackupOnDataChange(getApplication())
+            onRestored(toRestore)
+        }
+    }
+
+    // --- Cross-Month Dues Matrix Actions ---
+
+    fun shiftMatrixMonth(deltaMonths: Int) {
+        _selectedMatrixMonth.value = _selectedMatrixMonth.value.plusMonths(deltaMonths)
+    }
+
+    fun resetMatrixMonthToCurrent() {
+        _selectedMatrixMonth.value = YearMonthKey.fromMillis(System.currentTimeMillis())
+    }
+
+    fun markStudentWeekPaid(
+        studentName: String,
+        yearMonth: YearMonthKey = _selectedMatrixMonth.value,
+        weekNumber: Int,
+        amount: Long = crossMonthDuesSummary.value.weeklyAmount
+    ) {
+        val cleanWeek = weekNumber.coerceIn(1, 4)
+        val monthShort = yearMonth.formatShort(idLocale)
+        addTransaction(
+            type = TransactionType.PEMASUKAN,
+            title = "Iuran Mingguan M$cleanWeek ($monthShort) - $studentName",
+            amount = amount,
+            category = KasCategory.IURAN_MINGGUAN.name,
+            dateMillis = yearMonth.timestampForWeek(cleanWeek),
+            personName = studentName.trim(),
+            notes = "Dicatat dari Matriks Iuran Lintas Bulan"
+        )
+    }
+
+    fun swipePayNextForStudent(row: MemberDuesMatrixRow): String {
+        val weeklyAmt = crossMonthDuesSummary.value.weeklyAmount
+        val nextUnpaidIdx = row.activeMonth.weekStatuses.indexOfFirst {
+            it == WeekCellStatus.UNPAID || it == WeekCellStatus.PARTIAL
+        }
+        return if (nextUnpaidIdx >= 0) {
+            val weekNum = nextUnpaidIdx + 1
+            markStudentWeekPaid(
+                studentName = row.studentName,
+                yearMonth = row.activeMonth.yearMonth,
+                weekNumber = weekNum,
+                amount = weeklyAmt
+            )
+            "${row.studentName}: Iuran M$weekNum ${row.activeMonth.shortLabel} (${formatRupiah(weeklyAmt)}) dicatat!"
+        } else {
+            val nextMonth = row.activeMonth.yearMonth.plusMonths(1)
+            markStudentWeekPaid(
+                studentName = row.studentName,
+                yearMonth = nextMonth,
+                weekNumber = 1,
+                amount = weeklyAmt
+            )
+            "${row.studentName}: Pembayaran di muka M1 ${nextMonth.formatShort(idLocale)} (${formatRupiah(weeklyAmt)}) dicatat!"
+        }
+    }
+
+    // --- Savings Goals / Kantong Target Dana ---
+
+    fun addOrUpdateGoal(
+        existingGoal: GoalEntity? = null,
+        title: String,
+        targetAmount: Long,
+        iconKey: String,
+        categoryLabel: String,
+        targetDateMillis: Long? = null,
+        notes: String = ""
+    ) {
+        viewModelScope.launch {
+            val cleanTitle = title.trim()
+            val cleanTarget = targetAmount.coerceAtLeast(1000L)
+            if (existingGoal != null) {
+                repository.updateGoal(
+                    existingGoal.copy(
+                        title = cleanTitle,
+                        targetAmount = cleanTarget,
+                        iconKey = iconKey,
+                        categoryLabel = categoryLabel,
+                        targetDateMillis = targetDateMillis,
+                        notes = notes.trim(),
+                        isCompleted = existingGoal.currentAmount >= cleanTarget
+                    )
+                )
+            } else {
+                repository.insertGoal(
+                    GoalEntity(
+                        title = cleanTitle,
+                        targetAmount = cleanTarget,
+                        currentAmount = 0L,
+                        iconKey = iconKey,
+                        categoryLabel = categoryLabel,
+                        targetDateMillis = targetDateMillis,
+                        notes = notes.trim()
+                    )
+                )
+            }
+            DriveBackupManager.scheduleDebouncedBackupOnDataChange(getApplication())
+        }
+    }
+
+    fun deleteGoal(goal: GoalEntity) {
+        viewModelScope.launch {
+            repository.deleteGoal(goal)
+            DriveBackupManager.scheduleDebouncedBackupOnDataChange(getApplication())
+        }
+    }
+
+    fun recordGoalContribution(
+        goalId: Long,
+        contributorName: String,
+        amount: Long,
+        isWithdrawal: Boolean = false,
+        notes: String = ""
+    ) {
+        if (amount <= 0L) return
+        viewModelScope.launch {
+            repository.recordGoalContribution(
+                goalId = goalId,
+                contributorName = contributorName,
+                amount = amount,
+                isWithdrawal = isWithdrawal,
+                notes = notes
+            )
+            DriveBackupManager.scheduleDebouncedBackupOnDataChange(getApplication())
+        }
+    }
+
+    // --- PDF Digital Signature ---
+
+    fun updatePdfSignatures(signatures: PdfSignatureData) {
+        _pdfSignatures.value = signatures
+    }
+
+    // --- App Lock / Security ---
+
+    fun refreshLockSettings() {
+        _lockSettings.value = KasSecurityManager.getSettings(getApplication())
+    }
+
+    fun setupPin(pin: String, enableLockImmediately: Boolean = true): Boolean {
+        val ok = KasSecurityManager.setPin(getApplication(), pin, enableLockImmediately)
+        refreshLockSettings()
+        return ok
+    }
+
+    fun unlockAppWithPin(pin: String): Boolean {
+        val ok = KasSecurityManager.verifyPin(getApplication(), pin)
+        if (ok) {
+            _isAppLocked.value = false
+        }
+        return ok
+    }
+
+    fun unlockAppWithBiometric() {
+        _isAppLocked.value = false
+    }
+
+    fun onAppStopped() {
+        val s = KasSecurityManager.getSettings(getApplication())
+        _lockSettings.value = s
+        if (KasSecurityManager.shouldSuppressAutoLock()) {
+            return
+        }
+        if (s.lockEnabled && s.lockOnBackground) {
+            _isAppLocked.value = true
+        }
+    }
+
+    fun setLockEnabled(enabled: Boolean) {
+        KasSecurityManager.setLockEnabled(getApplication(), enabled)
+        refreshLockSettings()
+        if (!enabled) _isAppLocked.value = false
+    }
+
+    fun setBiometricEnabled(enabled: Boolean) {
+        KasSecurityManager.setBiometricEnabled(getApplication(), enabled)
+        refreshLockSettings()
+    }
+
+    fun setLockOnBackground(enabled: Boolean) {
+        KasSecurityManager.setLockOnBackground(getApplication(), enabled)
+        refreshLockSettings()
+    }
+
+    fun clearAppSecurity() {
+        KasSecurityManager.clearSecurity(getApplication())
+        refreshLockSettings()
+        _isAppLocked.value = false
     }
 
     fun computeSummaryFor(txList: List<TransactionEntity>): KasSummary {
@@ -691,10 +985,15 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
                     busyMessage = null,
                     needsReauth = false
                 )
-                val msg = if (mode == RestoreMode.REPLACE_ALL) {
-                    "Pemulihan berhasil! ${summary.restoredTransactionsCount} transaksi & ${summary.restoredRosterCount} anggota dipulihkan."
+                val goalsSuffix = if (summary.restoredGoalsCount > 0) {
+                    " & ${summary.restoredGoalsCount} target dana"
                 } else {
-                    "Berhasil menggabungkan ${summary.restoredTransactionsCount} transaksi baru (${summary.skippedDuplicateCount} duplikat dilewati)."
+                    ""
+                }
+                val msg = if (mode == RestoreMode.REPLACE_ALL) {
+                    "Pemulihan berhasil! ${summary.restoredTransactionsCount} transaksi, ${summary.restoredRosterCount} anggota$goalsSuffix dipulihkan."
+                } else {
+                    "Berhasil menggabungkan ${summary.restoredTransactionsCount} transaksi baru$goalsSuffix (${summary.skippedDuplicateCount} duplikat dilewati)."
                 }
                 onResult(true, msg)
             }.onFailure { err ->
@@ -753,10 +1052,15 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
                 busyMessage = null
             )
             result.onSuccess { summary ->
-                val msg = if (mode == RestoreMode.REPLACE_ALL) {
-                    "Pemulihan file berhasil! ${summary.restoredTransactionsCount} transaksi & ${summary.restoredRosterCount} anggota dipulihkan."
+                val goalsSuffix = if (summary.restoredGoalsCount > 0) {
+                    " & ${summary.restoredGoalsCount} target dana"
                 } else {
-                    "Berhasil menggabungkan ${summary.restoredTransactionsCount} transaksi dari file (${summary.skippedDuplicateCount} duplikat dilewati)."
+                    ""
+                }
+                val msg = if (mode == RestoreMode.REPLACE_ALL) {
+                    "Pemulihan file berhasil! ${summary.restoredTransactionsCount} transaksi, ${summary.restoredRosterCount} anggota$goalsSuffix dipulihkan."
+                } else {
+                    "Berhasil menggabungkan ${summary.restoredTransactionsCount} transaksi$goalsSuffix dari file (${summary.skippedDuplicateCount} duplikat dilewati)."
                 }
                 onResult(true, msg)
             }.onFailure { err ->

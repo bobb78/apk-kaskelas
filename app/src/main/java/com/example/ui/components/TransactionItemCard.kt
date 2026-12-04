@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Gavel
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.Print
+import androidx.compose.material.icons.rounded.Receipt
 import androidx.compose.material.icons.rounded.Restaurant
 import androidx.compose.material.icons.rounded.Savings
 import androidx.compose.material.icons.rounded.VolunteerActivism
@@ -171,10 +172,30 @@ fun TransactionItemCard(
 
                 Spacer(modifier = Modifier.height(5.dp))
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                FlowRow(
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    // Explicit Transaction Type Pill (Pemasukan / Pengeluaran)
+                    Surface(
+                        color = if (isIncome) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                        } else {
+                            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
+                        },
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.testTag("type_badge_${transaction.id}")
+                    ) {
+                        Text(
+                            text = transaction.transactionType.displayName,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = amountColor,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
+
                     // Explicit Category Pill Label
                     Surface(
                         color = badgeBg,
@@ -199,16 +220,43 @@ fun TransactionItemCard(
                             fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
+                            overflow = TextOverflow.Ellipsis
                         )
+                    }
+
+                    if (transaction.hasReceipt) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.testTag("receipt_badge_${transaction.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Receipt,
+                                    contentDescription = "Memiliki foto bukti nota",
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.size(11.dp)
+                                )
+                                Spacer(modifier = Modifier.width(3.dp))
+                                Text(
+                                    text = "Nota",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    maxLines = 1
+                                )
+                            }
+                        }
                     }
                 }
             }
 
             Spacer(modifier = Modifier.width(8.dp))
 
-            // Right Amount and Date Pill
+            // Right Amount and Complete Date Pill
             Column(
                 horizontalAlignment = Alignment.End
             ) {
@@ -230,10 +278,11 @@ fun TransactionItemCard(
                     } else {
                         MaterialTheme.colorScheme.surfaceContainerHigh
                     },
-                    shape = RoundedCornerShape(8.dp)
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.testTag("date_badge_${transaction.id}")
                 ) {
                     Text(
-                        text = transaction.formattedDate.take(10),
+                        text = transaction.shortDateFormatted,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Medium,
                         color = if (isIncome) {

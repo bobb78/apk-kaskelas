@@ -67,8 +67,11 @@ import com.example.ui.components.AddTransactionScreen
 import com.example.ui.components.BulkStudentImportDialog
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertTextContains
 import org.junit.Assert.assertNotNull
+import com.example.ui.KasHistoryScreen
 import com.example.ui.components.MonthlyCashflowBarChart
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -1180,5 +1183,120 @@ class MainScreenTest {
 
         db.close()
         File(dbFile.absolutePath).delete()
+    }
+
+    @Test
+    fun transactionHistoryScreen_displaysAllRequiredFields_andFiltersByCategory() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val dbName = "test_history_category_filter_${System.currentTimeMillis()}.db"
+        val dbFile = app.getDatabasePath(dbName)
+        if (dbFile.exists()) dbFile.delete()
+
+        val db = Room.databaseBuilder(app, KasDatabase::class.java, dbName)
+            .allowMainThreadQueries()
+            .build()
+        val dao = db.transactionDao()
+        val repository = KasRepository(dao)
+
+        val dec3Millis = Calendar.getInstance().apply {
+            set(2026, Calendar.DECEMBER, 3, 9, 30, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+        val incomeId = dao.insertTransaction(
+            TransactionEntity(
+                type = TransactionType.PEMASUKAN.name,
+                title = "Iuran Minggu 1 Budi",
+                amount = 20000L,
+                category = KasCategory.IURAN_MINGGUAN.name,
+                dateMillis = dec3Millis,
+                personName = "Budi"
+            )
+        )
+        val atkId = dao.insertTransaction(
+            TransactionEntity(
+                type = TransactionType.PENGELUARAN.name,
+                title = "Beli Spidol WhiteBoard",
+                amount = 18000L,
+                category = KasCategory.ATK_KELAS.name,
+                dateMillis = dec3Millis - 3600_000L,
+                personName = "Bendahara"
+            )
+        )
+        dao.insertTransaction(
+            TransactionEntity(
+                type = TransactionType.PENGELUARAN.name,
+                title = "Snack Rapat Kelas",
+                amount = 45000L,
+                category = KasCategory.KONSUMSI.name,
+                dateMillis = dec3Millis - 7200_000L,
+                personName = "Siti"
+            )
+        )
+
+        // 1. Verify Room DAO category query
+        val atkFromDao = dao.getTransactionsByCategory(KasCategory.ATK_KELAS.name).first()
+        assertEquals(1, atkFromDao.size)
+        assertEquals("Beli Spidol WhiteBoard", atkFromDao.first().title)
+
+        val txViewModel = TransactionViewModel(app, repository)
+
+        composeTestRule.setContent {
+            MyApplicationTheme(darkTheme = false) {
+                KasHistoryScreen(transactionViewModel = txViewModel)
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.waitUntil(timeoutMillis = 5000) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            txViewModel.transactions.value.size == 3
+        }
+
+        // 2. Verify ViewModel filterHistoryByCategory pure function
+        val konsumsiOnly = txViewModel.filterHistoryByCategory(KasCategory.KONSUMSI)
+        assertEquals(1, konsumsiOnly.size)
+        assertEquals("Snack Rapat Kelas", konsumsiOnly.first().title)
+
+        // 3. Verify all entries show keterangan, nominal, jenis, and complete tanggal
+        composeTestRule.onNodeWithTag("kas_history_screen").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("kas_history_screen")
+            .performScrollToNode(androidx.compose.ui.test.hasTestTag("transaction_item_$incomeId"))
+        composeTestRule.onNodeWithTag("transaction_item_$incomeId")
+            .assertIsDisplayed()
+            .assertTextContains("Iuran Minggu 1 Budi")
+            .assertTextContains("+ Rp 20.000")
+            .assertTextContains("Pemasukan")
+            .assertTextContains("03 Des 2026")
+
+        // 4. Filter by category ATK_KELAS via UI chip
+        composeTestRule.onNodeWithTag("history_category_filter_row")
+            .performScrollToNode(androidx.compose.ui.test.hasTestTag("history_category_chip_ATK_KELAS"))
+        composeTestRule.onNodeWithTag("history_category_chip_ATK_KELAS").performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals(KasCategory.ATK_KELAS.name, txViewModel.selectedCategoryFilter.value)
+        assertEquals(1, txViewModel.filteredTransactions.value.size)
+
+        composeTestRule.onNodeWithTag("kas_history_screen")
+            .performScrollToNode(androidx.compose.ui.test.hasTestTag("transaction_item_$atkId"))
+        composeTestRule.onNodeWithTag("transaction_item_$atkId")
+            .assertIsDisplayed()
+            .assertTextContains("Beli Spidol WhiteBoard")
+            .assertTextContains("- Rp 18.000")
+            .assertTextContains("Pengeluaran")
+            .assertTextContains("03 Des 2026")
+        composeTestRule.onNodeWithText("Iuran Minggu 1 Budi").assertDoesNotExist()
+
+        // 5. Reset back to Semua Kategori via chip
+        composeTestRule.onNodeWithTag("history_category_filter_row")
+            .performScrollToNode(androidx.compose.ui.test.hasTestTag("history_category_chip_ALL"))
+        composeTestRule.onNodeWithTag("history_category_chip_ALL").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(3, txViewModel.filteredTransactions.value.size)
+
+        db.close()
+        File(dbFile.absolutePath).delete()
+        Unit
     }
 }

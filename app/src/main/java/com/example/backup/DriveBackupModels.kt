@@ -1,12 +1,17 @@
 package com.example.backup
 
 import android.os.Build
+import androidx.annotation.Keep
+import com.example.data.GoalContributionEntity
+import com.example.data.GoalEntity
+import com.example.data.GoalPresetCategory
 import com.example.data.TransactionEntity
 import com.example.data.TransactionType
 import com.example.reminder.ReminderSettings
 import org.json.JSONArray
 import org.json.JSONObject
 
+@Keep
 data class KasBackupPayload(
     val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
     val exportedAtMillis: Long = System.currentTimeMillis(),
@@ -15,7 +20,9 @@ data class KasBackupPayload(
     val transactions: List<TransactionEntity>,
     val studentRoster: List<String>,
     val reminderSettings: ReminderSettings,
-    val isDarkTheme: Boolean = false
+    val isDarkTheme: Boolean = false,
+    val goals: List<GoalEntity> = emptyList(),
+    val goalContributions: List<GoalContributionEntity> = emptyList()
 ) {
     val totalIncome: Long
         get() = transactions.filter { it.isIncome }.sumOf { it.amount }
@@ -31,6 +38,7 @@ data class KasBackupPayload(
     }
 }
 
+@Keep
 data class DriveBackupMetadata(
     val fileId: String,
     val fileName: String,
@@ -41,6 +49,7 @@ data class DriveBackupMetadata(
     val balance: Long? = null
 )
 
+@Keep
 data class DriveBackupSettings(
     val autoBackupEnabled: Boolean = false,
     val intervalHours: Int = 24,
@@ -57,6 +66,7 @@ data class DriveBackupSettings(
         get() = !connectedEmail.isNullOrBlank()
 }
 
+@Keep
 enum class RestoreMode(val title: String, val description: String) {
     MERGE_MISSING(
         title = "Gabungkan Data (Aman)",
@@ -68,15 +78,19 @@ enum class RestoreMode(val title: String, val description: String) {
     )
 }
 
+@Keep
 data class RestoreSummary(
     val restoredTransactionsCount: Int,
     val skippedDuplicateCount: Int,
     val totalLocalTransactionsAfter: Int,
     val restoredRosterCount: Int,
     val backupTimestampMillis: Long,
-    val mode: RestoreMode
+    val mode: RestoreMode,
+    val restoredGoalsCount: Int = 0,
+    val totalLocalGoalsAfter: Int = 0
 )
 
+@Keep
 data class BackupUiState(
     val isBusy: Boolean = false,
     val busyMessage: String? = null,
@@ -84,6 +98,7 @@ data class BackupUiState(
     val needsReauth: Boolean = false
 )
 
+@Keep
 object BackupJsonCodec {
 
     fun encodePayload(payload: KasBackupPayload): String {
@@ -96,6 +111,7 @@ object BackupJsonCodec {
             put("summary", JSONObject().apply {
                 put("transactionCount", payload.transactions.size)
                 put("rosterCount", payload.studentRoster.size)
+                put("goalsCount", payload.goals.size)
                 put("totalIncome", payload.totalIncome)
                 put("totalExpense", payload.totalExpense)
                 put("balance", payload.balance)
@@ -113,6 +129,7 @@ object BackupJsonCodec {
                     put("dateMillis", tx.dateMillis)
                     put("personName", tx.personName)
                     put("notes", tx.notes)
+                    put("receiptUri", tx.receiptUri)
                 })
             }
             put("transactions", txArray)
@@ -131,6 +148,41 @@ object BackupJsonCodec {
                 put("monthlyTargetAmount", payload.reminderSettings.monthlyTargetAmount)
                 put("customNote", payload.reminderSettings.customNote)
             })
+
+            val goalsArray = JSONArray()
+            payload.goals.forEach { goal ->
+                goalsArray.put(JSONObject().apply {
+                    put("id", goal.id)
+                    put("title", goal.title)
+                    put("targetAmount", goal.targetAmount)
+                    put("currentAmount", goal.currentAmount)
+                    put("iconKey", goal.iconKey)
+                    put("categoryLabel", goal.categoryLabel)
+                    if (goal.targetDateMillis != null) {
+                        put("targetDateMillis", goal.targetDateMillis)
+                    } else {
+                        put("targetDateMillis", JSONObject.NULL)
+                    }
+                    put("createdAtMillis", goal.createdAtMillis)
+                    put("notes", goal.notes)
+                    put("isCompleted", goal.isCompleted)
+                })
+            }
+            put("goals", goalsArray)
+
+            val contribArray = JSONArray()
+            payload.goalContributions.forEach { contrib ->
+                contribArray.put(JSONObject().apply {
+                    put("id", contrib.id)
+                    put("goalId", contrib.goalId)
+                    put("contributorName", contrib.contributorName)
+                    put("amount", contrib.amount)
+                    put("isWithdrawal", contrib.isWithdrawal)
+                    put("dateMillis", contrib.dateMillis)
+                    put("notes", contrib.notes)
+                })
+            }
+            put("goalContributions", contribArray)
         }
         return root.toString(2)
     }
@@ -170,7 +222,8 @@ object BackupJsonCodec {
                     category = obj.optString("category", ""),
                     dateMillis = obj.optLong("dateMillis", exportedAtMillis),
                     personName = obj.optString("personName", ""),
-                    notes = obj.optString("notes", "")
+                    notes = obj.optString("notes", ""),
+                    receiptUri = obj.optString("receiptUri", "")
                 )
             )
         }
@@ -200,6 +253,58 @@ object BackupJsonCodec {
             ReminderSettings()
         }
 
+        val goalsList = mutableListOf<GoalEntity>()
+        val goalsArray = root.optJSONArray("goals") ?: JSONArray()
+        for (i in 0 until goalsArray.length()) {
+            val obj = goalsArray.optJSONObject(i) ?: continue
+            val title = obj.optString("title", "").trim()
+            val targetAmount = obj.optLong("targetAmount", 0L)
+            if (title.isBlank() || targetAmount <= 0L) continue
+            val rawIconKey = obj.optString("iconKey", GoalPresetCategory.ACARA_KELAS.key)
+            val resolvedPreset = GoalPresetCategory.fromKey(rawIconKey)
+            val targetDate = if (obj.has("targetDateMillis") && !obj.isNull("targetDateMillis")) {
+                obj.optLong("targetDateMillis", 0L).takeIf { it > 0L }
+            } else {
+                null
+            }
+            val currentAmount = obj.optLong("currentAmount", 0L).coerceAtLeast(0L)
+            goalsList.add(
+                GoalEntity(
+                    id = obj.optLong("id", 0L).coerceAtLeast(0L),
+                    title = title,
+                    targetAmount = targetAmount,
+                    currentAmount = currentAmount,
+                    iconKey = rawIconKey.ifBlank { resolvedPreset.key },
+                    categoryLabel = obj.optString("categoryLabel", resolvedPreset.label)
+                        .ifBlank { resolvedPreset.label },
+                    targetDateMillis = targetDate,
+                    createdAtMillis = obj.optLong("createdAtMillis", exportedAtMillis),
+                    notes = obj.optString("notes", ""),
+                    isCompleted = obj.optBoolean("isCompleted", currentAmount >= targetAmount)
+                )
+            )
+        }
+
+        val contributionsList = mutableListOf<GoalContributionEntity>()
+        val contribArray = root.optJSONArray("goalContributions") ?: JSONArray()
+        for (i in 0 until contribArray.length()) {
+            val obj = contribArray.optJSONObject(i) ?: continue
+            val goalId = obj.optLong("goalId", 0L)
+            val amount = obj.optLong("amount", 0L)
+            if (goalId <= 0L || amount <= 0L) continue
+            contributionsList.add(
+                GoalContributionEntity(
+                    id = obj.optLong("id", 0L).coerceAtLeast(0L),
+                    goalId = goalId,
+                    contributorName = obj.optString("contributorName", ""),
+                    amount = amount,
+                    isWithdrawal = obj.optBoolean("isWithdrawal", false),
+                    dateMillis = obj.optLong("dateMillis", exportedAtMillis),
+                    notes = obj.optString("notes", "")
+                )
+            )
+        }
+
         return KasBackupPayload(
             schemaVersion = schemaVersion,
             exportedAtMillis = exportedAtMillis,
@@ -208,7 +313,9 @@ object BackupJsonCodec {
             transactions = txList,
             studentRoster = roster.distinctBy { it.lowercase() },
             reminderSettings = reminderSettings,
-            isDarkTheme = isDarkTheme
+            isDarkTheme = isDarkTheme,
+            goals = goalsList,
+            goalContributions = contributionsList
         )
     }
 }

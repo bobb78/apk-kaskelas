@@ -13,6 +13,9 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import com.example.data.GoalContributionEntity
+import com.example.data.GoalDao
+import com.example.data.GoalEntity
 import com.example.data.KasDatabase
 import com.example.data.TransactionDao
 import com.example.data.TransactionEntity
@@ -155,9 +158,12 @@ object DriveBackupManager {
     suspend fun buildBackupPayload(
         context: Context,
         accountEmail: String = "",
-        dao: TransactionDao = KasDatabase.getDatabase(context).transactionDao()
+        dao: TransactionDao = KasDatabase.getDatabase(context).transactionDao(),
+        goalDao: GoalDao? = KasDatabase.getDatabase(context).goalDao()
     ): KasBackupPayload = withContext(Dispatchers.IO) {
         val transactions = dao.getAllTransactionsSync()
+        val goals = goalDao?.getAllGoalsSync().orEmpty()
+        val goalContributions = goalDao?.getAllContributionsSync().orEmpty()
         val roster = KasReminderManager.getStudentRoster(context)
         val reminderSettings = KasReminderManager.getSettings(context)
         val isDarkTheme = context.getSharedPreferences("kas_theme_prefs", Context.MODE_PRIVATE)
@@ -169,16 +175,24 @@ object DriveBackupManager {
             transactions = transactions,
             studentRoster = roster,
             reminderSettings = reminderSettings,
-            isDarkTheme = isDarkTheme
+            isDarkTheme = isDarkTheme,
+            goals = goals,
+            goalContributions = goalContributions
         )
     }
 
     suspend fun exportLocalBackupJson(
         context: Context,
-        dao: TransactionDao = KasDatabase.getDatabase(context).transactionDao()
+        dao: TransactionDao = KasDatabase.getDatabase(context).transactionDao(),
+        goalDao: GoalDao? = KasDatabase.getDatabase(context).goalDao()
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
-            val payload = buildBackupPayload(context = context, accountEmail = "Backup Lokal", dao = dao)
+            val payload = buildBackupPayload(
+                context = context,
+                accountEmail = "Backup Lokal",
+                dao = dao,
+                goalDao = goalDao
+            )
             BackupJsonCodec.encodePayload(payload)
         }
     }
@@ -187,7 +201,8 @@ object DriveBackupManager {
         context: Context,
         rawJson: String,
         mode: RestoreMode,
-        dao: TransactionDao = KasDatabase.getDatabase(context).transactionDao()
+        dao: TransactionDao = KasDatabase.getDatabase(context).transactionDao(),
+        goalDao: GoalDao? = KasDatabase.getDatabase(context).goalDao()
     ): Result<RestoreSummary> = withContext(Dispatchers.IO) {
         runCatching {
             val payload = BackupJsonCodec.decodePayload(rawJson)
@@ -195,7 +210,8 @@ object DriveBackupManager {
                 context = context,
                 payload = payload,
                 mode = mode,
-                dao = dao
+                dao = dao,
+                goalDao = goalDao
             )
         }
     }
@@ -204,7 +220,8 @@ object DriveBackupManager {
         context: Context,
         payload: KasBackupPayload,
         mode: RestoreMode,
-        dao: TransactionDao
+        dao: TransactionDao,
+        goalDao: GoalDao? = null
     ): RestoreSummary {
         var restoredTxCount = 0
         var skippedCount = 0
@@ -241,6 +258,81 @@ object DriveBackupManager {
             }
         }
 
+        var restoredGoalsCount = 0
+        if (goalDao != null) {
+            when (mode) {
+                RestoreMode.REPLACE_ALL -> {
+                    goalDao.deleteAllContributions()
+                    goalDao.deleteAllGoals()
+                    val idMap = mutableMapOf<Long, Long>()
+                    for (goal in payload.goals) {
+                        val newId = goalDao.insertGoal(goal.copy(id = 0L))
+                        idMap[goal.id] = newId
+                        restoredGoalsCount++
+                    }
+                    for (contrib in payload.goalContributions) {
+                        val mappedGoalId = idMap[contrib.goalId] ?: continue
+                        goalDao.insertContribution(contrib.copy(id = 0L, goalId = mappedGoalId))
+                    }
+                }
+
+                RestoreMode.MERGE_MISSING -> {
+                    val existingGoals = goalDao.getAllGoalsSync()
+                    val existingGoalsByKey = existingGoals.associateBy { goalDeduplicationKey(it) }.toMutableMap()
+                    val idMap = mutableMapOf<Long, Long>()
+                    val newlyInsertedGoalIds = mutableSetOf<Long>()
+
+                    for (goal in payload.goals) {
+                        val key = goalDeduplicationKey(goal)
+                        val match = existingGoalsByKey[key]
+                        if (match != null) {
+                            idMap[goal.id] = match.id
+                        } else {
+                            val newId = goalDao.insertGoal(goal.copy(id = 0L))
+                            val insertedGoal = goal.copy(id = newId)
+                            existingGoalsByKey[key] = insertedGoal
+                            idMap[goal.id] = newId
+                            newlyInsertedGoalIds.add(newId)
+                            restoredGoalsCount++
+                        }
+                    }
+
+                    val existingContribs = goalDao.getAllContributionsSync()
+                    val existingContribKeys = existingContribs.map {
+                        goalContribDeduplicationKey(it.goalId, it)
+                    }.toMutableSet()
+                    val existingGoalDeltas = mutableMapOf<Long, Long>()
+
+                    for (contrib in payload.goalContributions) {
+                        val mappedGoalId = idMap[contrib.goalId] ?: continue
+                        val cKey = goalContribDeduplicationKey(mappedGoalId, contrib)
+                        if (cKey !in existingContribKeys) {
+                            existingContribKeys.add(cKey)
+                            goalDao.insertContribution(contrib.copy(id = 0L, goalId = mappedGoalId))
+                            if (mappedGoalId !in newlyInsertedGoalIds) {
+                                val delta = if (contrib.isWithdrawal) -contrib.amount else contrib.amount
+                                existingGoalDeltas[mappedGoalId] = (existingGoalDeltas[mappedGoalId] ?: 0L) + delta
+                            }
+                        }
+                    }
+
+                    for ((goalId, delta) in existingGoalDeltas) {
+                        if (delta != 0L) {
+                            val targetGoal = goalDao.getGoalById(goalId) ?: continue
+                            val updatedAmount = (targetGoal.currentAmount + delta).coerceAtLeast(0L)
+                            goalDao.updateGoal(
+                                targetGoal.copy(
+                                    currentAmount = updatedAmount,
+                                    isCompleted = targetGoal.targetAmount > 0L && updatedAmount >= targetGoal.targetAmount
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        val totalGoalsAfter = goalDao?.getAllGoalsSync()?.size ?: 0
+
         val wasLocalRosterEmpty = KasReminderManager.getStudentRoster(context).isEmpty()
         val restoredRoster = when (mode) {
             RestoreMode.REPLACE_ALL -> payload.studentRoster
@@ -262,7 +354,9 @@ object DriveBackupManager {
             totalLocalTransactionsAfter = totalAfter,
             restoredRosterCount = restoredRoster.size,
             backupTimestampMillis = payload.exportedAtMillis,
-            mode = mode
+            mode = mode,
+            restoredGoalsCount = restoredGoalsCount,
+            totalLocalGoalsAfter = totalGoalsAfter
         )
     }
 
@@ -270,7 +364,8 @@ object DriveBackupManager {
         context: Context,
         accessToken: String,
         driveApi: GoogleDriveApi = OkHttpGoogleDriveApi(),
-        dao: TransactionDao = KasDatabase.getDatabase(context).transactionDao()
+        dao: TransactionDao = KasDatabase.getDatabase(context).transactionDao(),
+        goalDao: GoalDao? = KasDatabase.getDatabase(context).goalDao()
     ): Result<DriveBackupMetadata> = withContext(Dispatchers.IO) {
         runCatching {
             val settings = getSettings(context)
@@ -281,7 +376,8 @@ object DriveBackupManager {
             val payload = buildBackupPayload(
                 context = context,
                 accountEmail = resolvedEmail,
-                dao = dao
+                dao = dao,
+                goalDao = goalDao
             )
             val jsonContent = BackupJsonCodec.encodePayload(payload)
 
@@ -341,7 +437,8 @@ object DriveBackupManager {
         accessToken: String,
         mode: RestoreMode,
         driveApi: GoogleDriveApi = OkHttpGoogleDriveApi(),
-        dao: TransactionDao = KasDatabase.getDatabase(context).transactionDao()
+        dao: TransactionDao = KasDatabase.getDatabase(context).transactionDao(),
+        goalDao: GoalDao? = KasDatabase.getDatabase(context).goalDao()
     ): Result<RestoreSummary> = withContext(Dispatchers.IO) {
         runCatching {
             val remoteMeta = driveApi.findLatestBackupFile(accessToken)
@@ -353,7 +450,8 @@ object DriveBackupManager {
                 context = context,
                 payload = payload,
                 mode = mode,
-                dao = dao
+                dao = dao,
+                goalDao = goalDao
             )
 
             val settings = getSettings(context)
@@ -423,6 +521,14 @@ object DriveBackupManager {
 
     private fun txDeduplicationKey(tx: TransactionEntity): String {
         return "${tx.type.uppercase()}|${tx.title.trim().lowercase()}|${tx.amount}|${tx.dateMillis / 1000L}|${tx.personName.trim().lowercase()}"
+    }
+
+    private fun goalDeduplicationKey(goal: GoalEntity): String {
+        return "${goal.title.trim().lowercase()}|${goal.targetAmount}|${goal.createdAtMillis / 1000L}|${goal.categoryLabel.trim().lowercase()}"
+    }
+
+    private fun goalContribDeduplicationKey(mappedGoalId: Long, c: GoalContributionEntity): String {
+        return "$mappedGoalId|${c.contributorName.trim().lowercase()}|${c.amount}|${c.isWithdrawal}|${c.dateMillis / 1000L}"
     }
 
     private suspend fun <T> Task<T>.awaitTask(): T = suspendCancellableCoroutine { cont ->

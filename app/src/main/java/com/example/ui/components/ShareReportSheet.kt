@@ -1,6 +1,8 @@
 package com.example.ui.components
 
+import android.graphics.Bitmap
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,9 +27,12 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Draw
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Print
+import androidx.compose.material.icons.rounded.Receipt
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -50,11 +55,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.PdfSignatureData
 import com.example.data.formatRupiah
 import com.example.ui.KasViewModel.PaidPayerSummary
 import com.example.ui.theme.kasIncomeColor
@@ -76,13 +84,20 @@ fun ShareReportSheet(
     selectedScope: PdfExportScope = PdfExportScope.ALL,
     hasActiveFilter: Boolean = false,
     pdfTransactionCount: Int = 0,
+    receiptAttachmentCount: Int = 0,
+    pdfSignatures: PdfSignatureData = PdfSignatureData(),
+    posterPreviewBitmap: Bitmap? = null,
+    isExportingPoster: Boolean = false,
     onScopeChange: (PdfExportScope) -> Unit = {},
     onDismiss: () -> Unit,
     onCopyReport: () -> Unit,
     onShareExternal: () -> Unit,
     onPrintPdf: () -> Unit = {},
     onSharePdf: () -> Unit = {},
-    onSavePdf: () -> Unit = {}
+    onSavePdf: () -> Unit = {},
+    onOpenSignatureDialog: () -> Unit = {},
+    onSharePosterPng: () -> Unit = {},
+    onSavePosterPng: () -> Unit = {}
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -123,7 +138,7 @@ fun ShareReportSheet(
                     Spacer(modifier = Modifier.width(10.dp))
                     Column {
                         Text(
-                            text = "Bagikan & Cetak PDF",
+                            text = "Bagikan PDF & Kartu PNG",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -131,7 +146,7 @@ fun ShareReportSheet(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "Cetak laporan resmi, simpan PDF, atau kirim teks",
+                            text = "Cetak PDF bertanda tangan, poster WA (.png), atau teks",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 2,
@@ -228,6 +243,84 @@ fun ShareReportSheet(
                         }
                     }
 
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    // Signatures & Receipt Attachments Status Row
+                    val signedCount = listOfNotNull(
+                        pdfSignatures.treasurerSignature,
+                        pdfSignatures.presidentSignature
+                    ).size
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Draw,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (signedCount > 0) {
+                                            "$signedCount/2 TTD Digital siap (${pdfSignatures.treasurerName} & ${pdfSignatures.presidentName})"
+                                        } else {
+                                            "TTD Digital Bendahara & Ketua Kelas"
+                                        },
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                FilledTonalButton(
+                                    onClick = onOpenSignatureDialog,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.testTag("open_signature_dialog_button")
+                                ) {
+                                    Text(
+                                        text = if (signedCount > 0) "Ubah TTD" else "Buat TTD",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                            if (receiptAttachmentCount > 0) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Receipt,
+                                        contentDescription = null,
+                                        tint = kasIncomeColor(),
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "$receiptAttachmentCount foto bukti nota dilampirkan di halaman akhir PDF",
+                                        fontSize = 11.sp,
+                                        color = kasIncomeColor(),
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     Spacer(modifier = Modifier.height(10.dp))
 
                     // Primary Print & Share Row
@@ -320,6 +413,111 @@ fun ShareReportSheet(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Visual Recap Poster (.png) Card for WhatsApp Group
+            OutlinedCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("visual_poster_card"),
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f))
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.secondaryContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Image,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Kartu Rekap Visual (.png)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Poster rapi ringkasan saldo & progres siswa lunas untuk grup WA",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    if (posterPreviewBitmap != null && !posterPreviewBitmap.isRecycled) {
+                        Image(
+                            bitmap = posterPreviewBitmap.asImageBitmap(),
+                            contentDescription = "Pratinjau Kartu Rekap Visual",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(210.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .testTag("visual_poster_preview_image")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onSavePosterPng,
+                            enabled = !isExportingPoster,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("save_poster_png_button"),
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Simpan .png", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+
+                        Button(
+                            onClick = onSharePosterPng,
+                            enabled = !isExportingPoster,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("share_poster_png_button"),
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            if (isExportingPoster) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(17.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                            } else {
+                                Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(17.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Kirim Poster", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
                     }
                 }
             }

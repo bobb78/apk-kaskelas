@@ -3,4 +3,10 @@
     <cache-path
         name="shared_pdfs"
         path="exports/" />
+    <cache-path
+        name="camera_temp"
+        path="camera/" />
+    <files-path
+        name="receipt_images"
+        path="receipts/" />
 </paths>

@@ -45,6 +45,7 @@ class TransactionViewModel(
     val selectedCategoryFilter = MutableStateFlow<String?>(null)
 
     private val _hasLoadedFromRoom = MutableStateFlow(false)
+    private val _lastDeletedTransaction = MutableStateFlow<TransactionEntity?>(null)
 
     val transactions: StateFlow<List<TransactionEntity>> = repository.allTransactions
         .map { list ->
@@ -95,34 +96,25 @@ class TransactionViewModel(
         selectedFilterType,
         selectedCategoryFilter
     ) { list, query, filterType, categoryFilter ->
-        list.filter { tx ->
-            val resolvedCategory = KasCategory.fromString(tx.category)
-            val matchesQuery = if (query.isBlank()) true else {
-                tx.title.contains(query, ignoreCase = true) ||
-                    tx.personName.contains(query, ignoreCase = true) ||
-                    tx.category.contains(query, ignoreCase = true) ||
-                    resolvedCategory.displayName.contains(query, ignoreCase = true) ||
-                    tx.notes.contains(query, ignoreCase = true)
-            }
-
-            val matchesType = when (filterType) {
-                FilterType.ALL -> true
-                FilterType.INCOME -> tx.isIncome
-                FilterType.EXPENSE -> !tx.isIncome
-            }
-
-            val matchesCategory = if (categoryFilter == null) true else {
-                resolvedCategory.name.equals(categoryFilter, ignoreCase = true) ||
-                    tx.category.equals(categoryFilter, ignoreCase = true)
-            }
-
-            matchesQuery && matchesType && matchesCategory
-        }
+        filterTransactions(
+            list = list,
+            query = query,
+            filterType = filterType,
+            categoryFilter = categoryFilter
+        )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.Eagerly,
         initialValue = emptyList()
     )
+
+    val filteredSummary: StateFlow<KasSummary> = filteredTransactions
+        .map { computeSummary(it) }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = KasSummary()
+        )
 
     val uiState: StateFlow<TransactionDashboardUiState> = combine(
         _hasLoadedFromRoom,
@@ -167,6 +159,67 @@ class TransactionViewModel(
         selectedCategoryFilter.value = category
     }
 
+    /**
+     * Memfilter riwayat transaksi berdasarkan kategori tertentu (atau null untuk semua kategori).
+     */
+    fun filterByCategory(category: KasCategory?) {
+        selectedCategoryFilter.value = category?.name
+    }
+
+    fun filterHistoryByCategory(
+        category: KasCategory?,
+        source: List<TransactionEntity> = transactions.value
+    ): List<TransactionEntity> {
+        return filterTransactionsByCategory(source, category?.name)
+    }
+
+    fun filterTransactionsByCategory(
+        source: List<TransactionEntity>,
+        categoryFilter: String?
+    ): List<TransactionEntity> {
+        if (categoryFilter.isNullOrBlank()) return source
+        val targetCategory = KasCategory.fromString(categoryFilter)
+        return source.filter { tx ->
+            val resolvedCategory = KasCategory.fromString(tx.category)
+            resolvedCategory == targetCategory ||
+                tx.category.equals(categoryFilter, ignoreCase = true) ||
+                resolvedCategory.displayName.equals(categoryFilter, ignoreCase = true)
+        }
+    }
+
+    fun filterTransactions(
+        list: List<TransactionEntity>,
+        query: String = "",
+        filterType: FilterType = FilterType.ALL,
+        categoryFilter: String? = null
+    ): List<TransactionEntity> {
+        return list.filter { tx ->
+            val resolvedCategory = KasCategory.fromString(tx.category)
+            val matchesQuery = if (query.isBlank()) true else {
+                tx.title.contains(query, ignoreCase = true) ||
+                    tx.personName.contains(query, ignoreCase = true) ||
+                    tx.category.contains(query, ignoreCase = true) ||
+                    resolvedCategory.displayName.contains(query, ignoreCase = true) ||
+                    tx.notes.contains(query, ignoreCase = true)
+            }
+
+            val matchesType = when (filterType) {
+                FilterType.ALL -> true
+                FilterType.INCOME -> tx.isIncome
+                FilterType.EXPENSE -> !tx.isIncome
+            }
+
+            val matchesCategory = if (categoryFilter.isNullOrBlank()) true else {
+                val targetCategory = KasCategory.fromString(categoryFilter)
+                resolvedCategory == targetCategory ||
+                    tx.category.equals(categoryFilter, ignoreCase = true) ||
+                    resolvedCategory.displayName.equals(categoryFilter, ignoreCase = true)
+            }
+
+            matchesQuery && matchesType && matchesCategory
+        }
+    }
+
     fun resetFilters() {
         searchQuery.value = ""
         selectedFilterType.value = FilterType.ALL
@@ -180,7 +233,8 @@ class TransactionViewModel(
         category: String,
         dateMillis: Long = System.currentTimeMillis(),
         personName: String = "",
-        notes: String = ""
+        notes: String = "",
+        receiptUri: String = ""
     ) {
         viewModelScope.launch {
             val entity = TransactionEntity(
@@ -190,7 +244,8 @@ class TransactionViewModel(
                 category = category,
                 dateMillis = dateMillis,
                 personName = personName.trim(),
-                notes = notes.trim()
+                notes = notes.trim(),
+                receiptUri = receiptUri
             )
             repository.insert(entity)
             DriveBackupManager.scheduleDebouncedBackupOnDataChange(getApplication())
@@ -205,9 +260,20 @@ class TransactionViewModel(
     }
 
     fun deleteTransaction(transaction: TransactionEntity) {
+        _lastDeletedTransaction.value = transaction
         viewModelScope.launch {
             repository.delete(transaction)
             DriveBackupManager.scheduleDebouncedBackupOnDataChange(getApplication())
+        }
+    }
+
+    fun undoLastDelete(onRestored: (TransactionEntity) -> Unit = {}) {
+        val toRestore = _lastDeletedTransaction.value ?: return
+        _lastDeletedTransaction.value = null
+        viewModelScope.launch {
+            repository.restoreTransaction(toRestore)
+            DriveBackupManager.scheduleDebouncedBackupOnDataChange(getApplication())
+            onRestored(toRestore)
         }
     }
 

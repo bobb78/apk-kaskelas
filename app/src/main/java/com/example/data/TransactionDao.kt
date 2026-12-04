@@ -23,6 +23,12 @@ interface TransactionDao {
     @Query("SELECT * FROM transactions WHERE type = :type ORDER BY dateMillis DESC")
     fun getTransactionsByType(type: String): Flow<List<TransactionEntity>>
 
+    @Query("SELECT * FROM transactions WHERE LOWER(category) = LOWER(:category) ORDER BY dateMillis DESC")
+    fun getTransactionsByCategory(category: String): Flow<List<TransactionEntity>>
+
+    @Query("SELECT * FROM transactions WHERE type = :type AND LOWER(category) = LOWER(:category) ORDER BY dateMillis DESC")
+    fun getTransactionsByTypeAndCategory(type: String, category: String): Flow<List<TransactionEntity>>
+
     @Query("SELECT * FROM transactions WHERE title LIKE '%' || :query || '%' OR personName LIKE '%' || :query || '%' OR category LIKE '%' || :query || '%' ORDER BY dateMillis DESC")
     fun searchTransactions(query: String): Flow<List<TransactionEntity>>
 

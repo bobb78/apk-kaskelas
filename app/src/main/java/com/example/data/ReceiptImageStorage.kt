@@ -1,0 +1,158 @@
+package com.example.data
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.core.content.FileProvider
+import java.io.File
+import java.io.FileOutputStream
+
+object ReceiptImageStorage {
+
+    private const val RECEIPTS_DIR = "receipts"
+    private const val CAMERA_TEMP_DIR = "camera"
+    private const val MAX_STORED_DIMENSION = 1280
+
+    fun createCameraCaptureTempFile(context: Context): File {
+        val dir = File(context.cacheDir, CAMERA_TEMP_DIR).apply {
+            if (!exists()) mkdirs()
+        }
+        return File(dir, "capture_${System.currentTimeMillis()}.jpg")
+    }
+
+    fun getCameraCaptureUri(context: Context, file: File): Uri {
+        return FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            file
+        )
+    }
+
+    /**
+     * Copies and compresses an image from a content Uri (Photo Picker / Camera) into internal
+     * filesDir/receipts/ so it persists safely across app restarts without storage permissions.
+     */
+    fun saveReceiptFromUri(context: Context, sourceUri: Uri): String? {
+        return runCatching {
+            val bitmap = decodeScaledBitmapFromUri(context, sourceUri, MAX_STORED_DIMENSION)
+                ?: return@runCatching null
+            try {
+                saveBitmapToReceiptsDir(context, bitmap)
+            } finally {
+                bitmap.recycle()
+            }
+        }.getOrNull()
+    }
+
+    fun saveReceiptFromFile(context: Context, sourceFile: File): String? {
+        if (!sourceFile.exists()) return null
+        return runCatching {
+            val bitmap = decodeScaledBitmapFromFile(sourceFile.absolutePath, MAX_STORED_DIMENSION)
+                ?: return@runCatching null
+            try {
+                saveBitmapToReceiptsDir(context, bitmap)
+            } finally {
+                bitmap.recycle()
+            }
+        }.getOrNull()
+    }
+
+    private fun saveBitmapToReceiptsDir(context: Context, bitmap: Bitmap): String {
+        val receiptsDir = File(context.filesDir, RECEIPTS_DIR).apply {
+            if (!exists()) mkdirs()
+        }
+        val targetFile = File(receiptsDir, "receipt_${System.currentTimeMillis()}.jpg")
+        FileOutputStream(targetFile).use { fos ->
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 85, fos)
+        }
+        return targetFile.absolutePath
+    }
+
+    fun isReceiptAvailableLocally(context: Context?, pathOrUri: String): Boolean {
+        if (pathOrUri.isBlank()) return false
+        return try {
+            if (pathOrUri.startsWith("content://") || pathOrUri.startsWith("file://")) {
+                if (context == null) return false
+                context.contentResolver.openAssetFileDescriptor(Uri.parse(pathOrUri), "r")?.use {
+                    true
+                } ?: context.contentResolver.openInputStream(Uri.parse(pathOrUri))?.use {
+                    true
+                } ?: false
+            } else {
+                val file = File(pathOrUri)
+                file.exists() && file.isFile && file.canRead() && file.length() > 0L
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun loadBitmap(context: Context?, pathOrUri: String, maxDimension: Int = 1024): Bitmap? {
+        if (pathOrUri.isBlank()) return null
+        return try {
+            if (pathOrUri.startsWith("content://") || pathOrUri.startsWith("file://")) {
+                if (context == null) return null
+                decodeScaledBitmapFromUri(context, Uri.parse(pathOrUri), maxDimension)
+            } else {
+                val file = File(pathOrUri)
+                if (!file.exists() || !file.isFile || !file.canRead() || file.length() <= 0L) {
+                    return null
+                }
+                decodeScaledBitmapFromFile(file.absolutePath, maxDimension)
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun deleteReceiptIfUnused(pathOrUri: String) {
+        if (pathOrUri.isBlank() || pathOrUri.startsWith("content://")) return
+        runCatching {
+            val file = File(pathOrUri)
+            if (file.exists() && file.parentFile?.name == RECEIPTS_DIR) {
+                file.delete()
+            }
+        }
+    }
+
+    private fun decodeScaledBitmapFromUri(context: Context, uri: Uri, maxDim: Int): Bitmap? {
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        val openedBounds = context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, boundsOpts)
+            true
+        } ?: false
+        if (!openedBounds || boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) {
+            return null
+        }
+        val sampleSize = calculateInSampleSize(boundsOpts.outWidth, boundsOpts.outHeight, maxDim)
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        return context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, decodeOpts)
+        }?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+    }
+
+    private fun decodeScaledBitmapFromFile(filePath: String, maxDim: Int): Bitmap? {
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(filePath, boundsOpts)
+        if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) {
+            return null
+        }
+        val sampleSize = calculateInSampleSize(boundsOpts.outWidth, boundsOpts.outHeight, maxDim)
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        return BitmapFactory.decodeFile(filePath, decodeOpts)
+            ?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+    }
+
+    private fun calculateInSampleSize(width: Int, height: Int, maxDim: Int): Int {
+        var inSampleSize = 1
+        if (width > maxDim || height > maxDim) {
+            val halfW = width / 2
+            val halfH = height / 2
+            while ((halfW / inSampleSize) >= maxDim || (halfH / inSampleSize) >= maxDim) {
+                inSampleSize *= 2
+            }
+        }
+        return inSampleSize.coerceAtLeast(1)
+    }
+}

@@ -1,10 +1,12 @@
 package com.example.data
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -25,6 +27,13 @@ import java.io.OutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+data class PdfSignatureData(
+    val treasurerName: String = "Bendahara Kelas",
+    val treasurerSignature: Bitmap? = null,
+    val presidentName: String = "Ketua Kelas",
+    val presidentSignature: Bitmap? = null
+)
 
 object KasPdfExporter {
 
@@ -47,12 +56,12 @@ object KasPdfExporter {
         transactions: List<TransactionEntity>,
         paidPayers: List<PaidPayerSummary>,
         unpaidMembers: List<String> = emptyList(),
-        periodLabel: String = "Semua Transaksi"
+        periodLabel: String = "Semua Transaksi",
+        signatures: PdfSignatureData = PdfSignatureData()
     ): File {
         val exportDir = File(context.cacheDir, "exports").apply {
             if (!exists()) mkdirs()
         }
-        // Clean up older cached PDFs to keep cache tidy
         exportDir.listFiles()?.forEach { oldFile ->
             if (oldFile.isFile && oldFile.name.endsWith(".pdf")) {
                 oldFile.delete()
@@ -66,7 +75,9 @@ object KasPdfExporter {
                 transactions = transactions,
                 paidPayers = paidPayers,
                 unpaidMembers = unpaidMembers,
-                periodLabel = periodLabel
+                periodLabel = periodLabel,
+                signatures = signatures,
+                receiptBitmapLoader = { uri -> ReceiptImageStorage.loadBitmap(context, uri, 960) }
             )
         }
         return outFile
@@ -78,7 +89,8 @@ object KasPdfExporter {
         transactions: List<TransactionEntity>,
         paidPayers: List<PaidPayerSummary>,
         unpaidMembers: List<String> = emptyList(),
-        periodLabel: String = "Semua Transaksi"
+        periodLabel: String = "Semua Transaksi",
+        signatures: PdfSignatureData = PdfSignatureData()
     ): Boolean {
         val printManager = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager
             ?: return false
@@ -125,7 +137,9 @@ object KasPdfExporter {
                             transactions = transactions,
                             paidPayers = paidPayers,
                             unpaidMembers = unpaidMembers,
-                            periodLabel = periodLabel
+                            periodLabel = periodLabel,
+                            signatures = signatures,
+                            receiptBitmapLoader = { uri -> ReceiptImageStorage.loadBitmap(context, uri, 960) }
                         )
                     }
                     callback?.onWriteFinished(arrayOf(PageRange.ALL_PAGES))
@@ -149,13 +163,14 @@ object KasPdfExporter {
         transactions: List<TransactionEntity>,
         paidPayers: List<PaidPayerSummary>,
         unpaidMembers: List<String> = emptyList(),
-        periodLabel: String = "Semua Transaksi"
+        periodLabel: String = "Semua Transaksi",
+        signatures: PdfSignatureData = PdfSignatureData(),
+        receiptBitmapLoader: ((String) -> Bitmap?)? = null
     ) {
         val pdfDocument = PdfDocument()
         try {
             val printedAt = SimpleDateFormat("dd MMMM yyyy, HH:mm", idLocale).format(Date())
 
-            // Paints
             val navyColor = Color.parseColor("#001D36")
             val brandBlue = Color.parseColor("#0061A4")
             val softBlue = Color.parseColor("#E8F1FC")
@@ -205,6 +220,10 @@ object KasPdfExporter {
                 textSize = 7.8f
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.ITALIC)
             }
+            val pageBgPaint = Paint().apply {
+                style = Paint.Style.FILL
+                color = Color.WHITE
+            }
             val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.FILL
             }
@@ -217,6 +236,7 @@ object KasPdfExporter {
             var pageNumber = 1
             var page = pdfDocument.startPage(PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNumber).create())
             var canvas = page.canvas
+            canvas.drawRect(0f, 0f, PAGE_WIDTH.toFloat(), PAGE_HEIGHT.toFloat(), pageBgPaint)
             var y = 32f
 
             fun drawFooter(c: Canvas, pageNum: Int) {
@@ -233,22 +253,21 @@ object KasPdfExporter {
                 c.drawText(pageText, PAGE_WIDTH - MARGIN_H - pageTextWidth, footerY, mutedSmallPaint)
             }
 
-            fun startNewPage(drawContinuationHeader: Boolean = true) {
+            fun startNewPage(continuationTitle: String = "LAPORAN KEUANGAN KAS KELAS (Lanjutan)") {
                 drawFooter(canvas, pageNumber)
                 pdfDocument.finishPage(page)
                 pageNumber++
                 page = pdfDocument.startPage(PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNumber).create())
                 canvas = page.canvas
+                canvas.drawRect(0f, 0f, PAGE_WIDTH.toFloat(), PAGE_HEIGHT.toFloat(), pageBgPaint)
                 y = 36f
-                if (drawContinuationHeader) {
-                    canvas.drawText("LAPORAN KEUANGAN KAS KELAS (Lanjutan)", MARGIN_H, y, sectionTitlePaint)
-                    y += 16f
-                }
+                canvas.drawText(continuationTitle, MARGIN_H, y, sectionTitlePaint)
+                y += 16f
             }
 
             fun ensureSpace(requiredHeight: Float, onNewPage: () -> Unit = {}) {
                 if (y + requiredHeight > PAGE_HEIGHT - MARGIN_BOTTOM) {
-                    startNewPage(drawContinuationHeader = true)
+                    startNewPage()
                     onNewPage()
                 }
             }
@@ -345,7 +364,7 @@ object KasPdfExporter {
                 y += 14f
             }
 
-            // 3b. Anggota Belum Bayar Bulan Ini (jika ada daftar siswa)
+            // 3b. Anggota Belum Bayar Bulan Ini
             if (unpaidMembers.isNotEmpty()) {
                 ensureSpace(50f)
                 val unpaidPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -430,7 +449,7 @@ object KasPdfExporter {
             } else {
                 val dateFmt = SimpleDateFormat("dd/MM/yy HH:mm", idLocale)
                 transactions.forEachIndexed { index, tx ->
-                    val hasNotes = tx.notes.isNotBlank()
+                    val hasNotes = tx.notes.isNotBlank() || tx.hasReceipt
                     val rowHeight = if (hasNotes) 35f else 26f
                     ensureSpace(rowHeight + 4f) {
                         drawTableHeader()
@@ -456,8 +475,15 @@ object KasPdfExporter {
                         bodyBoldPaint
                     )
                     if (hasNotes) {
+                        val subLine = buildString {
+                            if (tx.notes.isNotBlank()) append("Catatan: ${tx.notes}")
+                            if (tx.hasReceipt) {
+                                if (isNotEmpty()) append("  •  ")
+                                append("[Lampiran Nota]")
+                            }
+                        }
                         canvas.drawText(
-                            truncateText("Catatan: ${tx.notes}", notePaint, colCatX - colTitleX - 10f),
+                            truncateText(subLine, notePaint, colCatX - colTitleX - 10f),
                             colTitleX,
                             baseLineY + 12f,
                             notePaint
@@ -485,7 +511,7 @@ object KasPdfExporter {
                 }
             }
 
-            // 5. Signature / Footer Total Strip
+            // 5. Total Summary Strip
             ensureSpace(46f)
             y += 14f
             val summaryStrip = RectF(MARGIN_H, y, PAGE_WIDTH - MARGIN_H, y + 28f)
@@ -499,6 +525,117 @@ object KasPdfExporter {
                 y + 17.5f,
                 bodyBoldPaint
             )
+            y += 42f
+
+            // 6. Digital Signatures Block (Ketua Kelas & Bendahara)
+            ensureSpace(125f)
+            val sigDateText = "Disahkan pada ${SimpleDateFormat("dd MMMM yyyy", idLocale).format(Date())}"
+            canvas.drawText(sigDateText, MARGIN_H, y, mutedSmallPaint)
+            y += 14f
+
+            val sigBoxW = (CONTENT_WIDTH - 36f) / 2f
+            fun drawSignatureColumn(
+                xLeft: Float,
+                roleLabel: String,
+                personName: String,
+                signatureBitmap: Bitmap?
+            ) {
+                val centerX = xLeft + sigBoxW / 2f
+                val roleW = mutedSmallPaint.measureText(roleLabel)
+                canvas.drawText(roleLabel, centerX - roleW / 2f, y + 10f, mutedSmallPaint)
+
+                val sigArea = RectF(xLeft + 16f, y + 16f, xLeft + sigBoxW - 16f, y + 72f)
+                if (signatureBitmap != null && !signatureBitmap.isRecycled &&
+                    signatureBitmap.width > 0 && signatureBitmap.height > 0
+                ) {
+                    val dest = fitRectKeepingAspect(signatureBitmap.width, signatureBitmap.height, sigArea)
+                    canvas.drawBitmap(signatureBitmap, null, dest, null)
+                }
+
+                canvas.drawLine(xLeft + 24f, y + 76f, xLeft + sigBoxW - 24f, y + 76f, strokePaint)
+                val safeName = personName.ifBlank { roleLabel }
+                val nameW = bodyBoldPaint.measureText(safeName)
+                canvas.drawText(safeName, centerX - nameW / 2f, y + 90f, bodyBoldPaint)
+            }
+
+            drawSignatureColumn(
+                xLeft = MARGIN_H,
+                roleLabel = "Mengetahui, Ketua Kelas",
+                personName = signatures.presidentName,
+                signatureBitmap = signatures.presidentSignature
+            )
+            drawSignatureColumn(
+                xLeft = MARGIN_H + sigBoxW + 36f,
+                roleLabel = "Dibuat Oleh, Bendahara",
+                personName = signatures.treasurerName,
+                signatureBitmap = signatures.treasurerSignature
+            )
+            y += 102f
+
+            // 7. Receipt Attachments Appendix Pages
+            val txsWithReceipts = transactions.filter { it.hasReceipt }
+            if (txsWithReceipts.isNotEmpty() && receiptBitmapLoader != null) {
+                val loadedReceipts = txsWithReceipts.mapNotNull { tx ->
+                    runCatching { receiptBitmapLoader(tx.receiptUri) }
+                        .getOrNull()
+                        ?.takeIf { bmp -> !bmp.isRecycled && bmp.width > 0 && bmp.height > 0 }
+                        ?.let { bmp -> tx to bmp }
+                }
+                if (loadedReceipts.isNotEmpty()) {
+                    try {
+                        val dateFmt = SimpleDateFormat("dd MMM yyyy", idLocale)
+                        loadedReceipts.chunked(2).forEachIndexed { chunkIdx, pair ->
+                            startNewPage(
+                                continuationTitle = if (chunkIdx == 0) {
+                                    "LAMPIRAN FOTO BUKTI NOTA / STRUK (${loadedReceipts.size} Berkas)"
+                                } else {
+                                    "LAMPIRAN FOTO BUKTI NOTA / STRUK (Lanjutan)"
+                                }
+                            )
+                            val cardHeight = 345f
+                            val cardSpacing = 18f
+                            pair.forEachIndexed { idxInPage, (tx, bmp) ->
+                                val cardTop = y + idxInPage * (cardHeight + cardSpacing)
+                                val cardRect = RectF(MARGIN_H, cardTop, PAGE_WIDTH - MARGIN_H, cardTop + cardHeight)
+                                fillPaint.color = zebraBg
+                                canvas.drawRoundRect(cardRect, 12f, 12f, fillPaint)
+                                canvas.drawRoundRect(cardRect, 12f, 12f, strokePaint)
+
+                                val captionTitle = "${tx.title} • ${tx.formattedAmount}"
+                                val captionMeta = "${dateFmt.format(Date(tx.dateMillis))} • ${KasCategory.fromString(tx.category).displayName}" +
+                                    if (tx.personName.isNotBlank()) " • ${tx.personName}" else ""
+                                canvas.drawText(
+                                    truncateText(captionTitle, bodyBoldPaint, CONTENT_WIDTH - 24f),
+                                    MARGIN_H + 12f,
+                                    cardTop + 22f,
+                                    bodyBoldPaint
+                                )
+                                canvas.drawText(
+                                    truncateText(captionMeta, mutedSmallPaint, CONTENT_WIDTH - 24f),
+                                    MARGIN_H + 12f,
+                                    cardTop + 36f,
+                                    mutedSmallPaint
+                                )
+
+                                val imgBox = RectF(
+                                    MARGIN_H + 14f,
+                                    cardTop + 46f,
+                                    PAGE_WIDTH - MARGIN_H - 14f,
+                                    cardTop + cardHeight - 14f
+                                )
+                                fillPaint.color = Color.WHITE
+                                canvas.drawRect(imgBox, fillPaint)
+                                val dest = fitRectKeepingAspect(bmp.width, bmp.height, imgBox)
+                                canvas.drawBitmap(bmp, Rect(0, 0, bmp.width, bmp.height), dest, null)
+                            }
+                        }
+                    } finally {
+                        loadedReceipts.forEach { (_, bmp) ->
+                            if (!bmp.isRecycled) bmp.recycle()
+                        }
+                    }
+                }
+            }
 
             drawFooter(canvas, pageNumber)
             pdfDocument.finishPage(page)
@@ -506,6 +643,16 @@ object KasPdfExporter {
         } finally {
             pdfDocument.close()
         }
+    }
+
+    private fun fitRectKeepingAspect(srcW: Int, srcH: Int, bounds: RectF): RectF {
+        if (srcW <= 0 || srcH <= 0) return bounds
+        val scale = minOf(bounds.width() / srcW.toFloat(), bounds.height() / srcH.toFloat())
+        val drawW = srcW * scale
+        val drawH = srcH * scale
+        val left = bounds.centerX() - drawW / 2f
+        val top = bounds.centerY() - drawH / 2f
+        return RectF(left, top, left + drawW, top + drawH)
     }
 
     private fun truncateText(text: String, paint: Paint, maxWidth: Float): String {

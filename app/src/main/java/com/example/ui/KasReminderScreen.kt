@@ -17,17 +17,20 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.GroupAdd
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Share
@@ -45,13 +48,17 @@ import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,9 +74,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.formatRupiah
+import com.example.reminder.CrossMonthDuesSummary
+import com.example.reminder.MemberDuesMatrixRow
 import com.example.reminder.ReminderSettings
 import com.example.reminder.UnpaidSummary
+import com.example.reminder.YearMonthKey
 import com.example.ui.components.BulkStudentImportDialog
+import com.example.ui.components.CrossMonthMatrixCard
 import com.example.ui.theme.GeoBrandBlue
 import com.example.ui.theme.GeoNavy
 import com.example.ui.theme.GeoSoftBlueContainer
@@ -78,6 +89,7 @@ import com.example.ui.theme.kasGoldColor
 import com.example.ui.theme.kasGoldContainer
 import com.example.ui.theme.kasIncomeColor
 import com.example.ui.theme.kasIncomeContainer
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -90,6 +102,7 @@ fun KasReminderScreen(
 ) {
     val settings by viewModel.reminderSettings.collectAsStateWithLifecycle()
     val unpaidSummary by viewModel.unpaidSummary.collectAsStateWithLifecycle()
+    val matrixSummary by viewModel.crossMonthDuesSummary.collectAsStateWithLifecycle()
     val allTransactions by viewModel.allTransactions.collectAsStateWithLifecycle()
     val studentRoster by viewModel.studentRoster.collectAsStateWithLifecycle()
     val pastPayerNames = remember(allTransactions) {
@@ -99,6 +112,7 @@ fun KasReminderScreen(
     KasReminderContent(
         settings = settings,
         unpaidSummary = unpaidSummary,
+        matrixSummary = matrixSummary,
         existingRoster = studentRoster,
         pastPayerNames = pastPayerNames,
         onSaveSettings = { updated ->
@@ -118,6 +132,16 @@ fun KasReminderScreen(
         onMarkStudentPaid = { name, amount ->
             viewModel.markStudentPaidThisMonth(name, amount)
             onShowMessage("Iuran kas $name (${formatRupiah(amount)}) tercatat lunas!")
+        },
+        onShiftMatrixMonth = { delta -> viewModel.shiftMatrixMonth(delta) },
+        onResetMatrixMonth = { viewModel.resetMatrixMonthToCurrent() },
+        onTapMatrixWeek = { name, ym, weekNum ->
+            viewModel.markStudentWeekPaid(name, ym, weekNum)
+            onShowMessage("Iuran Mingguan M$weekNum $name dicatat!")
+        },
+        onSwipePayRow = { row ->
+            val msg = viewModel.swipePayNextForStudent(row)
+            onShowMessage(msg)
         },
         onCopyReminder = {
             onCopyReminderText(viewModel.generateReminderMessage())
@@ -142,7 +166,12 @@ fun KasReminderContent(
     onShareReminder: () -> Unit,
     modifier: Modifier = Modifier,
     existingRoster: List<String> = unpaidSummary.paidMembers + unpaidSummary.unpaidMembers,
-    pastPayerNames: List<String> = emptyList()
+    pastPayerNames: List<String> = emptyList(),
+    matrixSummary: CrossMonthDuesSummary? = null,
+    onShiftMatrixMonth: (Int) -> Unit = {},
+    onResetMatrixMonth: () -> Unit = {},
+    onTapMatrixWeek: (String, YearMonthKey, Int) -> Unit = { _, _, _ -> },
+    onSwipePayRow: (MemberDuesMatrixRow) -> Unit = {}
 ) {
     var targetAmountText by remember(settings.monthlyTargetAmount) {
         mutableStateOf(settings.monthlyTargetAmount.toString())
@@ -175,8 +204,11 @@ fun KasReminderContent(
     val goldClr = kasGoldColor()
     val goldBg = kasGoldContainer()
     val heroBg = if (LocalKasIsDark.current) Color(0xFF0E233B) else GeoNavy
+    val listState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
 
     LazyColumn(
+        state = listState,
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
@@ -228,7 +260,7 @@ fun KasReminderContent(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "Target ${formatRupiah(targetAmount)} / bulan • Bagikan tagihan ke grup WA",
+                                text = "Target ${formatRupiah(targetAmount)} / bln • Matriks M1–M4 & tagihan WA",
                                 fontSize = 11.sp,
                                 color = GeoSoftBlueContainer.copy(alpha = 0.9f),
                                 maxLines = 1,
@@ -268,6 +300,53 @@ fun KasReminderContent(
                         color = if (unpaidCount == 0 && totalMembers > 0) Color(0xFF4ADE80) else Color(0xFF38BDF8),
                         trackColor = Color.White.copy(alpha = 0.18f)
                     )
+
+                    if (matrixSummary != null) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Surface(
+                            onClick = {
+                                coroutineScope.launch {
+                                    listState.animateScrollToItem(3)
+                                }
+                            },
+                            color = Color.White.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("jump_to_matrix_button")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CalendarMonth,
+                                        contentDescription = null,
+                                        tint = Color(0xFFBAE6FD),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "Lihat Matriks M1–M4 & Tunggakan",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                                    contentDescription = null,
+                                    tint = Color(0xFFBAE6FD),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -540,7 +619,7 @@ fun KasReminderContent(
 
                         else -> {
                             Text(
-                                text = "Belum Bayar ($unpaidCount Orang)",
+                                text = "Belum Bayar ($unpaidCount Orang) • Geser kanan untuk lunasi",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 13.sp,
                                 color = goldClr
@@ -549,85 +628,126 @@ fun KasReminderContent(
 
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 unpaidSummary.unpaidMembers.forEach { memberName ->
-                                    Surface(
-                                        color = goldBg.copy(alpha = 0.72f),
-                                        shape = RoundedCornerShape(14.dp),
-                                        border = BorderStroke(1.dp, goldClr.copy(alpha = 0.35f)),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Row(
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .padding(end = 8.dp),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(32.dp)
-                                                        .clip(CircleShape)
-                                                        .background(goldClr.copy(alpha = 0.2f)),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Text(
-                                                        text = memberName.take(1).uppercase(),
-                                                        fontWeight = FontWeight.ExtraBold,
-                                                        color = goldClr,
-                                                        fontSize = 13.sp
-                                                    )
-                                                }
-                                                Spacer(modifier = Modifier.width(10.dp))
-                                                Column {
-                                                    Text(
-                                                        text = memberName,
-                                                        fontWeight = FontWeight.Bold,
-                                                        fontSize = 13.sp,
-                                                        color = MaterialTheme.colorScheme.onSurface,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                    Text(
-                                                        text = "Tagihan: ${formatRupiah(targetAmount)}",
-                                                        fontSize = 11.sp,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        maxLines = 1
-                                                    )
-                                                }
+                                    val swipeState = rememberSwipeToDismissBoxState(
+                                        confirmValueChange = { value ->
+                                            if (value == SwipeToDismissBoxValue.StartToEnd) {
+                                                onMarkStudentPaid(memberName, targetAmount)
+                                                false
+                                            } else {
+                                                false
                                             }
-
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                FilledTonalButton(
-                                                    onClick = { onMarkStudentPaid(memberName, targetAmount) },
-                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                                    shape = RoundedCornerShape(10.dp),
-                                                    modifier = Modifier
-                                                        .minimumInteractiveComponentSize()
-                                                        .testTag("mark_paid_$memberName")
-                                                ) {
+                                        }
+                                    )
+                                    SwipeToDismissBox(
+                                        state = swipeState,
+                                        enableDismissFromStartToEnd = true,
+                                        enableDismissFromEndToStart = false,
+                                        backgroundContent = {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .background(incomeClr)
+                                                    .padding(horizontal = 16.dp),
+                                                contentAlignment = Alignment.CenterStart
+                                            ) {
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
                                                     Icon(
                                                         imageVector = Icons.Rounded.Check,
                                                         contentDescription = null,
-                                                        modifier = Modifier.size(15.dp)
+                                                        tint = Color.White
                                                     )
-                                                    Spacer(modifier = Modifier.width(4.dp))
-                                                    Text("Bayar", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                                    Spacer(modifier = Modifier.width(8.dp))
+                                                    Text(
+                                                        text = "Lunasi ${formatRupiah(targetAmount)}",
+                                                        color = Color.White,
+                                                        fontWeight = FontWeight.Bold,
+                                                        fontSize = 13.sp
+                                                    )
                                                 }
-                                                IconButton(
-                                                    onClick = { onRemoveStudent(memberName) },
-                                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                            }
+                                        }
+                                    ) {
+                                        Surface(
+                                            color = goldBg.copy(alpha = 0.72f),
+                                            shape = RoundedCornerShape(14.dp),
+                                            border = BorderStroke(1.dp, goldClr.copy(alpha = 0.35f)),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .padding(end = 8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
                                                 ) {
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.Close,
-                                                        contentDescription = "Hapus $memberName",
-                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        modifier = Modifier.size(18.dp)
-                                                    )
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(32.dp)
+                                                            .clip(CircleShape)
+                                                            .background(goldClr.copy(alpha = 0.2f)),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Text(
+                                                            text = memberName.take(1).uppercase(),
+                                                            fontWeight = FontWeight.ExtraBold,
+                                                            color = goldClr,
+                                                            fontSize = 13.sp
+                                                        )
+                                                    }
+                                                    Spacer(modifier = Modifier.width(10.dp))
+                                                    Column {
+                                                        Text(
+                                                            text = memberName,
+                                                            fontWeight = FontWeight.Bold,
+                                                            fontSize = 13.sp,
+                                                            color = MaterialTheme.colorScheme.onSurface,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                        Text(
+                                                            text = "Tagihan: ${formatRupiah(targetAmount)}",
+                                                            fontSize = 11.sp,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            maxLines = 1
+                                                        )
+                                                    }
+                                                }
+
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    FilledTonalButton(
+                                                        onClick = { onMarkStudentPaid(memberName, targetAmount) },
+                                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                        shape = RoundedCornerShape(10.dp),
+                                                        modifier = Modifier
+                                                            .minimumInteractiveComponentSize()
+                                                            .testTag("mark_paid_$memberName")
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Check,
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(15.dp)
+                                                        )
+                                                        Spacer(modifier = Modifier.width(4.dp))
+                                                        Text("Bayar", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                                    }
+                                                    IconButton(
+                                                        onClick = { onRemoveStudent(memberName) },
+                                                        modifier = Modifier.minimumInteractiveComponentSize()
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Close,
+                                                            contentDescription = "Hapus $memberName",
+                                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -736,6 +856,19 @@ fun KasReminderContent(
                         }
                     }
                 }
+            }
+        }
+
+        // 4. Cross-Month Weekly Matrix & Arrears/Advance Card
+        if (matrixSummary != null) {
+            item {
+                CrossMonthMatrixCard(
+                    matrixSummary = matrixSummary,
+                    onShiftMonth = onShiftMatrixMonth,
+                    onResetToCurrentMonth = onResetMatrixMonth,
+                    onTapWeekCell = onTapMatrixWeek,
+                    onSwipePayRow = onSwipePayRow
+                )
             }
         }
     }

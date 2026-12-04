@@ -1,5 +1,6 @@
 package com.example.data
 
+import androidx.annotation.Keep
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 import java.text.NumberFormat
@@ -9,11 +10,13 @@ import java.util.Locale
 
 private val INDONESIAN_LOCALE: Locale = Locale.forLanguageTag("id-ID")
 
+@Keep
 enum class TransactionType(val displayName: String) {
     PEMASUKAN("Pemasukan"),
     PENGELUARAN("Pengeluaran")
 }
 
+@Keep
 enum class KasCategory(val displayName: String, val iconName: String, val defaultType: TransactionType) {
     // Pemasukan categories
     IURAN_MINGGUAN("Uang Kas", "payments", TransactionType.PEMASUKAN),
@@ -34,6 +37,14 @@ enum class KasCategory(val displayName: String, val iconName: String, val defaul
     PENGELUARAN_LAIN("Pengeluaran Lainnya", "remove_circle", TransactionType.PENGELUARAN);
 
     companion object {
+        fun entriesFor(type: TransactionType?): List<KasCategory> {
+            return when (type) {
+                null -> entries
+                TransactionType.PEMASUKAN -> entries.filter { it.defaultType == TransactionType.PEMASUKAN }
+                TransactionType.PENGELUARAN -> entries.filter { it.defaultType == TransactionType.PENGELUARAN }
+            }
+        }
+
         fun fromString(name: String): KasCategory {
             val trimmed = name.trim()
             return entries.find { it.name.equals(trimmed, ignoreCase = true) }
@@ -51,6 +62,7 @@ enum class KasCategory(val displayName: String, val iconName: String, val defaul
     }
 }
 
+@Keep
 @Entity(tableName = "transactions")
 data class TransactionEntity(
     @PrimaryKey(autoGenerate = true)
@@ -61,10 +73,17 @@ data class TransactionEntity(
     val category: String,
     val dateMillis: Long = System.currentTimeMillis(),
     val personName: String = "", // Nama Siswa / Pengurus / PIC
-    val notes: String = ""
+    val notes: String = "",
+    val receiptUri: String = "" // Path internal foto bukti nota / struk
 ) {
     val isIncome: Boolean
         get() = type.equals(TransactionType.PEMASUKAN.name, ignoreCase = true)
+
+    val transactionType: TransactionType
+        get() = if (isIncome) TransactionType.PEMASUKAN else TransactionType.PENGELUARAN
+
+    val hasReceipt: Boolean
+        get() = receiptUri.isNotBlank()
 
     val formattedAmount: String
         get() = formatRupiah(amount)
@@ -72,6 +91,12 @@ data class TransactionEntity(
     val formattedDate: String
         get() {
             val sdf = SimpleDateFormat("dd MMM yyyy, HH:mm", INDONESIAN_LOCALE)
+            return sdf.format(Date(dateMillis))
+        }
+
+    val shortDateFormatted: String
+        get() {
+            val sdf = SimpleDateFormat("dd MMM yyyy", INDONESIAN_LOCALE)
             return sdf.format(Date(dateMillis))
         }
 

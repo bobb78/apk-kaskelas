@@ -1,6 +1,7 @@
 package com.example.reminder
 
 import android.content.Context
+import androidx.annotation.Keep
 import com.example.data.TransactionEntity
 import com.example.data.formatRupiah
 import java.text.SimpleDateFormat
@@ -8,6 +9,7 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
+@Keep
 data class ReminderSettings(
     val enabled: Boolean = false,
     val dayOfMonth: Int = 1,
@@ -17,6 +19,7 @@ data class ReminderSettings(
     val customNote: String = "Mohon segera melunasi iuran kas kelas bulan ini."
 )
 
+@Keep
 data class UnpaidSummary(
     val monthLabel: String = "",
     val totalRosterCount: Int = 0,
