@@ -26,8 +26,6 @@ import com.example.reminder.ReminderSettings
 import com.example.reminder.UnpaidSummary
 import com.example.reminder.WeekCellStatus
 import com.example.reminder.YearMonthKey
-import com.example.security.AppLockSettings
-import com.example.security.KasSecurityManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -149,13 +147,6 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
     // PDF Digital Signatures
     private val _pdfSignatures = MutableStateFlow(PdfSignatureData())
     val pdfSignatures: StateFlow<PdfSignatureData> = _pdfSignatures
-
-    // Security App Lock
-    private val _lockSettings = MutableStateFlow(KasSecurityManager.getSettings(application))
-    val lockSettings: StateFlow<AppLockSettings> = _lockSettings
-
-    private val _isAppLocked = MutableStateFlow(KasSecurityManager.getSettings(application).lockEnabled)
-    val isAppLocked: StateFlow<Boolean> = _isAppLocked
 
     init {
         val database = KasDatabase.getDatabase(application, viewModelScope)
@@ -660,63 +651,6 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updatePdfSignatures(signatures: PdfSignatureData) {
         _pdfSignatures.value = signatures
-    }
-
-    // --- App Lock / Security ---
-
-    fun refreshLockSettings() {
-        _lockSettings.value = KasSecurityManager.getSettings(getApplication())
-    }
-
-    fun setupPin(pin: String, enableLockImmediately: Boolean = true): Boolean {
-        val ok = KasSecurityManager.setPin(getApplication(), pin, enableLockImmediately)
-        refreshLockSettings()
-        return ok
-    }
-
-    fun unlockAppWithPin(pin: String): Boolean {
-        val ok = KasSecurityManager.verifyPin(getApplication(), pin)
-        if (ok) {
-            _isAppLocked.value = false
-        }
-        return ok
-    }
-
-    fun unlockAppWithBiometric() {
-        _isAppLocked.value = false
-    }
-
-    fun onAppStopped() {
-        val s = KasSecurityManager.getSettings(getApplication())
-        _lockSettings.value = s
-        if (KasSecurityManager.shouldSuppressAutoLock()) {
-            return
-        }
-        if (s.lockEnabled && s.lockOnBackground) {
-            _isAppLocked.value = true
-        }
-    }
-
-    fun setLockEnabled(enabled: Boolean) {
-        KasSecurityManager.setLockEnabled(getApplication(), enabled)
-        refreshLockSettings()
-        if (!enabled) _isAppLocked.value = false
-    }
-
-    fun setBiometricEnabled(enabled: Boolean) {
-        KasSecurityManager.setBiometricEnabled(getApplication(), enabled)
-        refreshLockSettings()
-    }
-
-    fun setLockOnBackground(enabled: Boolean) {
-        KasSecurityManager.setLockOnBackground(getApplication(), enabled)
-        refreshLockSettings()
-    }
-
-    fun clearAppSecurity() {
-        KasSecurityManager.clearSecurity(getApplication())
-        refreshLockSettings()
-        _isAppLocked.value = false
     }
 
     fun computeSummaryFor(txList: List<TransactionEntity>): KasSummary {

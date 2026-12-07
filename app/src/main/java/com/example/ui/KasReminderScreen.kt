@@ -17,20 +17,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.GroupAdd
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Share
@@ -58,7 +55,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -89,7 +85,6 @@ import com.example.ui.theme.kasGoldColor
 import com.example.ui.theme.kasGoldContainer
 import com.example.ui.theme.kasIncomeColor
 import com.example.ui.theme.kasIncomeContainer
-import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -204,11 +199,8 @@ fun KasReminderContent(
     val goldClr = kasGoldColor()
     val goldBg = kasGoldContainer()
     val heroBg = if (LocalKasIsDark.current) Color(0xFF0E233B) else GeoNavy
-    val listState = rememberLazyListState()
-    val coroutineScope = rememberCoroutineScope()
 
     LazyColumn(
-        state = listState,
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
@@ -300,54 +292,20 @@ fun KasReminderContent(
                         color = if (unpaidCount == 0 && totalMembers > 0) Color(0xFF4ADE80) else Color(0xFF38BDF8),
                         trackColor = Color.White.copy(alpha = 0.18f)
                     )
-
-                    if (matrixSummary != null) {
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Surface(
-                            onClick = {
-                                coroutineScope.launch {
-                                    listState.animateScrollToItem(3)
-                                }
-                            },
-                            color = Color.White.copy(alpha = 0.14f),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("jump_to_matrix_button")
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 9.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.CalendarMonth,
-                                        contentDescription = null,
-                                        tint = Color(0xFFBAE6FD),
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = "Lihat Matriks M1–M4 & Tunggakan",
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.White
-                                    )
-                                }
-                                Icon(
-                                    imageVector = Icons.Rounded.KeyboardArrowDown,
-                                    contentDescription = null,
-                                    tint = Color(0xFFBAE6FD),
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-                    }
                 }
+            }
+        }
+
+        // 2. Cross-Month Weekly Matrix & Arrears/Advance Card right at the top
+        if (matrixSummary != null) {
+            item {
+                CrossMonthMatrixCard(
+                    matrixSummary = matrixSummary,
+                    onShiftMonth = onShiftMatrixMonth,
+                    onResetToCurrentMonth = onResetMatrixMonth,
+                    onTapWeekCell = onTapMatrixWeek,
+                    onSwipePayRow = onSwipePayRow
+                )
             }
         }
 
@@ -856,19 +814,6 @@ fun KasReminderContent(
                         }
                     }
                 }
-            }
-        }
-
-        // 4. Cross-Month Weekly Matrix & Arrears/Advance Card
-        if (matrixSummary != null) {
-            item {
-                CrossMonthMatrixCard(
-                    matrixSummary = matrixSummary,
-                    onShiftMonth = onShiftMatrixMonth,
-                    onResetToCurrentMonth = onResetMatrixMonth,
-                    onTapWeekCell = onTapMatrixWeek,
-                    onSwipePayRow = onSwipePayRow
-                )
             }
         }
     }

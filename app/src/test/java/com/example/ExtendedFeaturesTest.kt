@@ -33,12 +33,13 @@ import com.example.reminder.DuesMatrixCalculator
 import com.example.reminder.UnpaidSummary
 import com.example.reminder.WeekCellStatus
 import com.example.reminder.YearMonthKey
-import com.example.security.AppLockSettings
-import com.example.security.KasSecurityManager
+import com.example.ui.FilterType
 import com.example.ui.KasGoalsContent
-import com.example.ui.KasLockScreen
+import com.example.ui.KasReminderContent
+import com.example.ui.KasReportScreen
 import com.example.ui.KasSummary
 import com.example.ui.KasViewModel
+import com.example.ui.MainDashboardContent
 import com.example.ui.TransactionViewModel
 import com.example.ui.components.DigitalSignatureDialog
 import com.example.ui.components.TransactionDetailDialog
@@ -85,7 +86,6 @@ class ExtendedFeaturesTest {
     fun setup() {
         context = ApplicationProvider.getApplicationContext()
         WorkManagerTestInitHelper.initializeTestWorkManager(context)
-        KasSecurityManager.clearSecurity(context)
         database = Room.inMemoryDatabaseBuilder(context, KasDatabase::class.java)
             .allowMainThreadQueries()
             .build()
@@ -94,7 +94,6 @@ class ExtendedFeaturesTest {
 
     @After
     fun tearDown() {
-        KasSecurityManager.clearSecurity(context)
         database.close()
     }
 
@@ -334,78 +333,75 @@ class ExtendedFeaturesTest {
     }
 
     @Test
-    fun securityManager_and_lockScreen_verifyPinAndRejectWrongPin() {
-        assertTrue(KasSecurityManager.setPin(context, "2580", enableLockImmediately = true))
-        val settings = KasSecurityManager.getSettings(context)
-        assertTrue(settings.lockEnabled)
-        assertTrue(settings.hasPin)
-        assertEquals(4, settings.pinLength)
-        assertTrue(KasSecurityManager.verifyPin(context, "2580"))
-        assertFalse(KasSecurityManager.verifyPin(context, "1111"))
+    fun dashboard_and_report_and_reminder_surfaceGoalsMatrixPosterAndSignatures_withoutSecurityLock() {
+        var goalsClicked = false
+        var posterPdfClicked = false
+        var matrixClicked = false
 
-        var unlocked = false
         composeTestRule.setContent {
             MyApplicationTheme {
-                KasLockScreen(
-                    lockSettings = AppLockSettings(
-                        lockEnabled = true,
-                        biometricEnabled = false,
-                        hasPin = true,
-                        pinLength = 4
-                    ),
-                    onVerifyPin = { pin ->
-                        val ok = KasSecurityManager.verifyPin(context, pin)
-                        if (ok) unlocked = true
-                        ok
-                    },
-                    onBiometricUnlocked = { unlocked = true }
+                MainDashboardContent(
+                    summary = KasSummary(totalIncome = 100_000L, totalExpense = 20_000L, balance = 80_000L, totalCount = 2),
+                    transactions = emptyList(),
+                    currentFilterType = FilterType.ALL,
+                    selectedCategoryFilter = null,
+                    hasActiveFilter = false,
+                    monthlyTrendPoints = emptyList(),
+                    goalsCount = 1,
+                    goalsCollectedAmount = 50_000L,
+                    onFilterTypeChange = {},
+                    onCategoryFilterChange = {},
+                    onResetFilters = {},
+                    onQuickIuranClick = {},
+                    onOpenReportsClick = {},
+                    onOpenGoalsClick = { goalsClicked = true },
+                    onOpenMatrixClick = { matrixClicked = true },
+                    onExportPdfClick = { posterPdfClicked = true },
+                    onAddTransactionClick = {},
+                    onTransactionClick = {}
                 )
             }
         }
 
-        // Enter wrong PIN 1111 -> error banner displays
-        repeat(4) { composeTestRule.onNodeWithTag("lock_keypad_1").performClick() }
-        composeTestRule.onNodeWithTag("lock_error_banner").assertIsDisplayed()
-        assertFalse(unlocked)
-
-        // Enter correct PIN 2580 -> unlocked becomes true
-        composeTestRule.onNodeWithTag("lock_keypad_2").performClick()
-        composeTestRule.onNodeWithTag("lock_keypad_5").performClick()
-        composeTestRule.onNodeWithTag("lock_keypad_8").performClick()
-        composeTestRule.onNodeWithTag("lock_keypad_0").performClick()
-        assertTrue(unlocked)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("quick_goals_button").assertIsDisplayed().performClick()
+        composeTestRule.onNodeWithTag("quick_poster_pdf_button").assertIsDisplayed().performClick()
+        composeTestRule.onNodeWithTag("quick_matrix_button").assertIsDisplayed().performClick()
+        composeTestRule.onNodeWithTag("quick_security_button").assertDoesNotExist()
+        assertTrue(goalsClicked)
+        assertTrue(posterPdfClicked)
+        assertTrue(matrixClicked)
     }
 
     @Test
-    fun securityManager_externalFlow_exemptsCameraAndPickerFromAutoLock_andRearmsAfterReturn() {
+    fun reportScreen_and_reminderMatrix_areImmediatelyAccessible() {
         val app = context.applicationContext as Application
-        assertTrue(KasSecurityManager.setPin(context, "1357", enableLockImmediately = true))
-        KasSecurityManager.setLockOnBackground(context, true)
-
         val kasVm = KasViewModel(app)
-        assertTrue(kasVm.unlockAppWithPin("1357"))
-        assertFalse(kasVm.isAppLocked.value)
+        var sigClicked = false
+        var posterClicked = false
+        var pdfSheetClicked = false
 
-        // 1. Opening camera / gallery / file picker suppresses ON_STOP auto-lock
-        KasSecurityManager.beginExternalFlow()
-        kasVm.onAppStopped()
-        assertFalse(kasVm.isAppLocked.value)
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                KasReportScreen(
+                    viewModel = kasVm,
+                    onNavigateBack = {},
+                    onSelectTransaction = {},
+                    onShareReport = { pdfSheetClicked = true },
+                    onOpenSignatureDialog = { sigClicked = true },
+                    onSharePosterPng = { posterClicked = true }
+                )
+            }
+        }
 
-        // 2. Returning to foreground (ON_RESUME after suppressed stop) re-arms auto-lock
-        KasSecurityManager.onLifecycleResumed()
-        kasVm.onAppStopped()
-        assertTrue(kasVm.isAppLocked.value)
-
-        // 3. Chained permission grant -> camera capture keeps exemption active across brief resume
-        assertTrue(kasVm.unlockAppWithPin("1357"))
-        KasSecurityManager.beginExternalFlow(nowMillis = 1_000L)
-        assertTrue(KasSecurityManager.shouldSuppressAutoLock(nowMillis = 1_100L))
-        // Permission callback immediately chains into camera capture before ON_RESUME fires
-        KasSecurityManager.beginExternalFlow(nowMillis = 1_200L)
-        KasSecurityManager.onLifecycleResumed(nowMillis = 1_250L)
-        assertTrue(KasSecurityManager.shouldSuppressAutoLock(nowMillis = 1_300L))
-        KasSecurityManager.endExternalFlow()
-        assertFalse(KasSecurityManager.shouldSuppressAutoLock(nowMillis = 1_400L))
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("report_export_tools_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("report_signature_button").assertIsDisplayed().performClick()
+        composeTestRule.onNodeWithTag("report_poster_png_button").assertIsDisplayed().performClick()
+        composeTestRule.onNodeWithTag("report_open_pdf_sheet_button").assertIsDisplayed().performClick()
+        assertTrue(sigClicked)
+        assertTrue(posterClicked)
+        assertTrue(pdfSheetClicked)
     }
 
     @Test

@@ -65,7 +65,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.reminder.KasReminderManager
-import com.example.security.KasSecurityManager
 import com.example.ui.theme.kasIncomeColor
 import com.example.ui.theme.kasIncomeContainer
 import kotlinx.coroutines.Dispatchers
@@ -124,7 +123,6 @@ fun BulkStudentImportDialog(
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
-        KasSecurityManager.endExternalFlow()
         if (uri != null) {
             scope.launch {
                 val (fileName, fileText) = withContext(Dispatchers.IO) {
@@ -257,7 +255,6 @@ fun BulkStudentImportDialog(
                     ) {
                         Button(
                             onClick = {
-                                KasSecurityManager.beginExternalFlow()
                                 runCatching {
                                     filePickerLauncher.launch(
                                         arrayOf(
@@ -270,7 +267,6 @@ fun BulkStudentImportDialog(
                                         )
                                     )
                                 }.onFailure {
-                                    KasSecurityManager.endExternalFlow()
                                     statusMessage = "Pemilih berkas tidak tersedia pada perangkat ini."
                                 }
                             },

@@ -82,7 +82,6 @@ import com.example.backup.DriveBackupSettings
 import com.example.backup.OkHttpGoogleDriveApi
 import com.example.backup.RestoreMode
 import com.example.data.formatRupiah
-import com.example.security.KasSecurityManager
 import com.example.ui.theme.GeoBrandBlue
 import com.example.ui.theme.GeoNavy
 import com.example.ui.theme.GeoSoftBlueContainer
@@ -109,8 +108,7 @@ private enum class PendingDriveAction {
 fun KasBackupScreen(
     viewModel: KasViewModel,
     onShowMessage: (String) -> Unit,
-    modifier: Modifier = Modifier,
-    onOpenSecuritySettings: (() -> Unit)? = null
+    modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -120,7 +118,6 @@ fun KasBackupScreen(
     val transactions by viewModel.allTransactions.collectAsStateWithLifecycle()
     val roster by viewModel.studentRoster.collectAsStateWithLifecycle()
     val goals by viewModel.allGoals.collectAsStateWithLifecycle()
-    val lockSettings by viewModel.lockSettings.collectAsStateWithLifecycle()
 
     var pendingAction by remember { mutableStateOf<PendingDriveAction?>(null) }
     var pendingLocalJsonToRestore by remember { mutableStateOf<String?>(null) }
@@ -128,7 +125,6 @@ fun KasBackupScreen(
     val saveBackupJsonLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
-        KasSecurityManager.endExternalFlow()
         if (uri != null) {
             viewModel.exportLocalBackupJson { res ->
                 res.onSuccess { jsonStr ->
@@ -152,7 +148,6 @@ fun KasBackupScreen(
     val openBackupJsonLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
-        KasSecurityManager.endExternalFlow()
         if (uri != null) {
             val readRes = runCatching {
                 context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
@@ -208,7 +203,6 @@ fun KasBackupScreen(
     val authLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
-        KasSecurityManager.endExternalFlow()
         val action = pendingAction ?: PendingDriveAction.CONNECT
         pendingAction = null
         if (result.resultCode == Activity.RESULT_OK) {
@@ -232,13 +226,11 @@ fun KasBackupScreen(
 
                 is DriveAuthOutcome.NeedsConsent -> {
                     pendingAction = action
-                    KasSecurityManager.beginExternalFlow()
                     runCatching {
                         authLauncher.launch(
                             IntentSenderRequest.Builder(authOutcome.pendingIntent.intentSender).build()
                         )
                     }.onFailure {
-                        KasSecurityManager.endExternalFlow()
                         onShowMessage("Gagal membuka dialog izin Google Drive.")
                     }
                 }
@@ -256,7 +248,6 @@ fun KasBackupScreen(
         localTransactionCount = transactions.size,
         localRosterCount = roster.size,
         localGoalCount = goals.size,
-        isAppLockEnabled = lockSettings.lockEnabled,
         onConnectOrBackupClick = {
             if (!backupSettings.isConnected || uiState.needsReauth) {
                 launchWithDriveAuth(PendingDriveAction.CONNECT)
@@ -288,24 +279,19 @@ fun KasBackupScreen(
         },
         onExportLocalJsonClick = {
             val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
-            KasSecurityManager.beginExternalFlow()
             runCatching {
                 saveBackupJsonLauncher.launch("KasKelas_Backup_$stamp.json")
             }.onFailure {
-                KasSecurityManager.endExternalFlow()
                 onShowMessage("Pemilih berkas tidak tersedia pada perangkat ini.")
             }
         },
         onImportLocalJsonClick = {
-            KasSecurityManager.beginExternalFlow()
             runCatching {
                 openBackupJsonLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
             }.onFailure {
-                KasSecurityManager.endExternalFlow()
                 onShowMessage("Pemilih berkas tidak tersedia pada perangkat ini.")
             }
         },
-        onOpenSecuritySettings = onOpenSecuritySettings,
         modifier = modifier
     )
 
@@ -413,10 +399,8 @@ fun KasBackupContent(
     onDisconnect: () -> Unit,
     modifier: Modifier = Modifier,
     localGoalCount: Int = 0,
-    isAppLockEnabled: Boolean = false,
     onExportLocalJsonClick: () -> Unit = {},
-    onImportLocalJsonClick: () -> Unit = {},
-    onOpenSecuritySettings: (() -> Unit)? = null
+    onImportLocalJsonClick: () -> Unit = {}
 ) {
     val isDark = LocalKasIsDark.current
     val incomeColor = kasIncomeColor()
@@ -1080,73 +1064,6 @@ fun KasBackupContent(
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        if (onOpenSecuritySettings != null) {
-            item {
-                OutlinedCard(
-                    onClick = onOpenSecuritySettings,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("backup_open_security_button"),
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(MaterialTheme.colorScheme.primaryContainer),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Security,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Kunci Keamanan Aplikasi (PIN / Sidik Jari)",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = if (isAppLockEnabled) {
-                                    "Aktif • Ketuk untuk ubah PIN, biometrik, atau auto-lock"
-                                } else {
-                                    "Atur PIN atau buka kunci biometrik agar catatan kas aman saat HP dipinjam"
-                                },
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Surface(
-                            color = if (isAppLockEnabled) incomeContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Text(
-                                text = if (isAppLockEnabled) "Aktif" else "Atur",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (isAppLockEnabled) incomeColor else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                             )
                         }
                     }

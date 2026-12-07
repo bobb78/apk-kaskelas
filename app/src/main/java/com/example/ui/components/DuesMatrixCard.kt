@@ -234,7 +234,7 @@ fun CrossMonthMatrixCard(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "Tambahkan anggota kelas di atas untuk melihat matriks mingguan (M1–M4) & akumulasi tunggakan.",
+                        text = "Tambahkan anggota kelas di kolom 'Tambah Anggota Kelas' di bawah untuk melihat matriks mingguan (M1–M4) & akumulasi tunggakan.",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(14.dp)

@@ -20,13 +20,15 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.filled.Leaderboard
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Savings
-import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CardDefaults
@@ -73,12 +75,11 @@ fun MainDashboardScreen(
     showQuickActionsAndChart: Boolean = true,
     goalsCount: Int = 0,
     goalsCollectedAmount: Long = 0L,
-    isAppLockEnabled: Boolean = false,
     onQuickIuranClick: () -> Unit = {},
     onOpenHistoryClick: () -> Unit = {},
     onOpenReportsClick: () -> Unit = {},
     onOpenGoalsClick: () -> Unit = {},
-    onOpenSecurityClick: () -> Unit = {},
+    onOpenMatrixClick: () -> Unit = {},
     onExportPdfClick: () -> Unit = {},
     onAddTransactionClick: () -> Unit = {},
     onTransactionClick: (TransactionEntity) -> Unit = {},
@@ -105,7 +106,6 @@ fun MainDashboardScreen(
         showQuickActionsAndChart = showQuickActionsAndChart,
         goalsCount = goalsCount,
         goalsCollectedAmount = goalsCollectedAmount,
-        isAppLockEnabled = isAppLockEnabled,
         onFilterTypeChange = { transactionViewModel.setFilterType(it) },
         onCategoryFilterChange = { transactionViewModel.setCategoryFilter(it) },
         onResetFilters = { transactionViewModel.resetFilters() },
@@ -113,7 +113,7 @@ fun MainDashboardScreen(
         onOpenHistoryClick = onOpenHistoryClick,
         onOpenReportsClick = onOpenReportsClick,
         onOpenGoalsClick = onOpenGoalsClick,
-        onOpenSecurityClick = onOpenSecurityClick,
+        onOpenMatrixClick = onOpenMatrixClick,
         onExportPdfClick = onExportPdfClick,
         onAddTransactionClick = onAddTransactionClick,
         onTransactionClick = onTransactionClick,
@@ -132,7 +132,6 @@ fun MainDashboardContent(
     showQuickActionsAndChart: Boolean = true,
     goalsCount: Int = 0,
     goalsCollectedAmount: Long = 0L,
-    isAppLockEnabled: Boolean = false,
     onFilterTypeChange: (FilterType) -> Unit,
     onCategoryFilterChange: (String?) -> Unit,
     onResetFilters: () -> Unit,
@@ -140,7 +139,7 @@ fun MainDashboardContent(
     onOpenHistoryClick: () -> Unit = {},
     onOpenReportsClick: () -> Unit,
     onOpenGoalsClick: () -> Unit = {},
-    onOpenSecurityClick: () -> Unit = {},
+    onOpenMatrixClick: () -> Unit = {},
     onExportPdfClick: () -> Unit,
     onAddTransactionClick: () -> Unit,
     onTransactionClick: (TransactionEntity) -> Unit,
@@ -325,10 +324,10 @@ fun MainDashboardContent(
                     }
 
                     OutlinedCard(
-                        onClick = onOpenSecurityClick,
+                        onClick = onExportPdfClick,
                         modifier = Modifier
                             .weight(1f)
-                            .testTag("quick_security_button"),
+                            .testTag("quick_poster_pdf_button"),
                         colors = CardDefaults.outlinedCardColors(
                             containerColor = MaterialTheme.colorScheme.surface
                         ),
@@ -347,7 +346,7 @@ fun MainDashboardContent(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Security,
+                                    imageVector = Icons.Rounded.Image,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(20.dp)
@@ -356,25 +355,79 @@ fun MainDashboardContent(
                             Spacer(modifier = Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Kunci PIN",
+                                    text = "Poster PNG & PDF",
                                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = if (isAppLockEnabled) {
-                                        "Aktif (PIN / Biometrik)"
-                                    } else {
-                                        "Sidik jari & kunci"
-                                    },
+                                    text = "Kartu WA & TTD PDF",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (isAppLockEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
+                    }
+                }
+            }
+
+            item {
+                OutlinedCard(
+                    onClick = onOpenMatrixClick,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("quick_matrix_button"),
+                    colors = CardDefaults.outlinedCardColors(
+                        containerColor = MaterialTheme.colorScheme.surface
+                    ),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)),
+                    shape = RoundedCornerShape(18.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.primaryContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CalendarMonth,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Matriks Iuran Mingguan (M1–M4)",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Pantau M1–M4 per bulan, tunggakan, bayar di muka & swipe-to-pay",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
                     }
                 }
             }

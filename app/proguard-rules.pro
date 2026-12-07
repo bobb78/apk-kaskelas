@@ -75,11 +75,10 @@
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**
 
-# Google Play Services Auth, Credential Manager & BiometricPrompt
+# Google Play Services Auth & Credential Manager
 -keep class com.google.android.gms.auth.** { *; }
 -keep class com.google.android.gms.common.** { *; }
 -keep class androidx.credentials.** { *; }
 -keep class com.google.android.libraries.identity.googleid.** { *; }
--keep class androidx.biometric.** { *; }
 -dontwarn com.google.errorprone.annotations.**
 -dontwarn javax.lang.model.element.Modifier

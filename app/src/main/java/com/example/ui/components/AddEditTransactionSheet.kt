@@ -100,7 +100,6 @@ import com.example.data.ReceiptImageStorage
 import com.example.data.TransactionEntity
 import com.example.data.TransactionType
 import com.example.data.formatRupiah
-import com.example.security.KasSecurityManager
 import com.example.ui.theme.kasExpenseColor
 import com.example.ui.theme.kasExpenseContainer
 import com.example.ui.theme.kasIncomeColor
@@ -300,7 +299,6 @@ fun AddTransactionFormContent(
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
-        KasSecurityManager.endExternalFlow()
         if (uri != null) {
             mediaErrorNote = null
             scope.launch {
@@ -319,7 +317,6 @@ fun AddTransactionFormContent(
     val takePictureLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
     ) { success ->
-        KasSecurityManager.endExternalFlow()
         val file = pendingCameraFile
         pendingCameraFile = null
         if (success && file != null && file.exists()) {
@@ -345,10 +342,8 @@ fun AddTransactionFormContent(
             val file = ReceiptImageStorage.createCameraCaptureTempFile(context)
             val uri = ReceiptImageStorage.getCameraCaptureUri(context, file)
             pendingCameraFile = file
-            KasSecurityManager.beginExternalFlow()
             takePictureLauncher.launch(uri)
         }.onFailure {
-            KasSecurityManager.endExternalFlow()
             pendingCameraFile?.delete()
             pendingCameraFile = null
             mediaErrorNote = "Kamera tidak tersedia di perangkat ini."
@@ -362,7 +357,6 @@ fun AddTransactionFormContent(
             mediaErrorNote = null
             launchCameraCapture()
         } else {
-            KasSecurityManager.endExternalFlow()
             mediaErrorNote = "Izin kamera ditolak. Anda tetap dapat melampirkan foto dari Galeri."
         }
     }
@@ -1053,11 +1047,9 @@ fun AddTransactionFormContent(
                             if (hasPerm) {
                                 launchCameraCapture()
                             } else {
-                                KasSecurityManager.beginExternalFlow()
                                 runCatching {
                                     cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
                                 }.onFailure {
-                                    KasSecurityManager.endExternalFlow()
                                     mediaErrorNote = "Gagal meminta izin kamera."
                                 }
                             }
@@ -1085,13 +1077,11 @@ fun AddTransactionFormContent(
 
                     OutlinedButton(
                         onClick = {
-                            KasSecurityManager.beginExternalFlow()
                             runCatching {
                                 photoPickerLauncher.launch(
                                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                 )
                             }.onFailure {
-                                KasSecurityManager.endExternalFlow()
                                 mediaErrorNote = "Pemilih galeri tidak tersedia pada perangkat ini."
                             }
                         },

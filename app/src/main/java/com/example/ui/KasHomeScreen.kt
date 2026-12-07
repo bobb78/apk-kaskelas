@@ -45,8 +45,8 @@ import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.material.icons.rounded.Savings
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -70,7 +70,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -88,20 +87,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.KasPdfExporter
 import com.example.data.ReceiptImageStorage
 import com.example.data.TransactionEntity
 import com.example.data.VisualRecapPosterGenerator
-import com.example.security.KasSecurityManager
 import com.example.ui.components.AddEditTransactionSheet
 import com.example.ui.components.DigitalSignatureDialog
 import com.example.ui.components.PdfExportScope
 import com.example.ui.components.QuickIuranSheet
-import com.example.ui.components.SecuritySettingsSheet
 import com.example.ui.components.ShareReportSheet
 import com.example.ui.components.TransactionDetailDialog
 import kotlinx.coroutines.Dispatchers
@@ -134,8 +128,6 @@ fun KasHomeScreen(
     val analyticsData by viewModel.analyticsData.collectAsStateWithLifecycle()
     val isDarkTheme by viewModel.isDarkTheme.collectAsStateWithLifecycle()
     val pdfSignatures by viewModel.pdfSignatures.collectAsStateWithLifecycle()
-    val lockSettings by viewModel.lockSettings.collectAsStateWithLifecycle()
-    val isAppLocked by viewModel.isAppLocked.collectAsStateWithLifecycle()
     val allGoals by viewModel.allGoals.collectAsStateWithLifecycle()
     val totalGoalsCollected by viewModel.totalGoalsCollected.collectAsStateWithLifecycle()
     val historicalPayerNames = remember(allTransactions) {
@@ -148,7 +140,6 @@ fun KasHomeScreen(
     var showShareSheet by remember { mutableStateOf(false) }
     var showGoalsScreen by remember { mutableStateOf(false) }
     var showSignatureDialog by remember { mutableStateOf(false) }
-    var showSecuritySheet by remember { mutableStateOf(false) }
     var isExportingPdf by remember { mutableStateOf(false) }
     var isExportingPoster by remember { mutableStateOf(false) }
     var posterPreviewBitmap by remember { mutableStateOf<Bitmap?>(null) }
@@ -157,28 +148,13 @@ fun KasHomeScreen(
     var transactionToEdit by remember { mutableStateOf<TransactionEntity?>(null) }
     var currentNavTab by remember { mutableIntStateOf(initialTab.coerceIn(0, 4)) } // 0: Beranda, 1: Riwayat, 2: Laporan, 3: Anggota, 4: Backup
 
-    val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_STOP -> viewModel.onAppStopped()
-                Lifecycle.Event.ON_RESUME -> KasSecurityManager.onLifecycleResumed()
-                else -> Unit
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-        }
-    }
-
     LaunchedEffect(initialTab) {
         if (initialTab in 0..4) {
             currentNavTab = initialTab
         }
     }
 
-    BackHandler(enabled = !isAppLocked && (showGoalsScreen || currentNavTab != 0)) {
+    BackHandler(enabled = showGoalsScreen || currentNavTab != 0) {
         if (showGoalsScreen) {
             showGoalsScreen = false
         } else {
@@ -189,7 +165,6 @@ fun KasHomeScreen(
     val addSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val quickIuranSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val shareSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val securitySheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     val hasActiveFilter = searchQuery.isNotBlank() ||
         currentFilterType != FilterType.ALL ||
@@ -243,7 +218,6 @@ fun KasHomeScreen(
     val savePdfLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/pdf")
     ) { uri ->
-        KasSecurityManager.endExternalFlow()
         if (uri != null) {
             isExportingPdf = true
             scope.launch {
@@ -278,7 +252,6 @@ fun KasHomeScreen(
     val savePosterLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("image/png")
     ) { uri ->
-        KasSecurityManager.endExternalFlow()
         if (uri != null) {
             isExportingPoster = true
             scope.launch {
@@ -308,7 +281,6 @@ fun KasHomeScreen(
     }
 
     val printPdfReport: () -> Unit = {
-        KasSecurityManager.beginExternalFlow()
         val started = KasPdfExporter.printPdfReport(
             context = context,
             summary = scopedPdfSummary,
@@ -318,9 +290,6 @@ fun KasHomeScreen(
             periodLabel = scopedPeriodLabel,
             signatures = pdfSignatures
         )
-        if (!started) {
-            KasSecurityManager.endExternalFlow()
-        }
         showShareSheet = false
         if (!started) {
             scope.launch {
@@ -360,11 +329,9 @@ fun KasHomeScreen(
             isExportingPdf = false
             showShareSheet = false
             shareIntentResult.onSuccess { intent ->
-                KasSecurityManager.beginExternalFlow()
                 runCatching {
                     context.startActivity(Intent.createChooser(intent, "Bagikan Laporan PDF Kas Kelas"))
                 }.onFailure {
-                    KasSecurityManager.endExternalFlow()
                     snackbarHostState.showSnackbar("Tidak ada aplikasi pembuka yang tersedia.")
                 }
             }.onFailure {
@@ -400,11 +367,9 @@ fun KasHomeScreen(
             isExportingPoster = false
             showShareSheet = false
             shareIntentResult.onSuccess { intent ->
-                KasSecurityManager.beginExternalFlow()
                 runCatching {
                     context.startActivity(Intent.createChooser(intent, "Bagikan Kartu Rekap ke WhatsApp"))
                 }.onFailure {
-                    KasSecurityManager.endExternalFlow()
                     snackbarHostState.showSnackbar("Tidak ada aplikasi pembuka yang tersedia.")
                 }
             }.onFailure {
@@ -428,11 +393,8 @@ fun KasHomeScreen(
             putExtra(Intent.EXTRA_TEXT, text)
             type = "text/plain"
         }
-        KasSecurityManager.beginExternalFlow()
         runCatching {
             context.startActivity(Intent.createChooser(sendIntent, title))
-        }.onFailure {
-            KasSecurityManager.endExternalFlow()
         }
     }
 
@@ -553,26 +515,26 @@ fun KasHomeScreen(
                                 }
                             }
 
-                            if (currentNavTab != 0 || showGoalsScreen) {
+                            if (!showGoalsScreen) {
                                 FilledTonalIconButton(
-                                    onClick = { showSecuritySheet = true },
+                                    onClick = { showGoalsScreen = true },
                                     colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                        containerColor = if (lockSettings.lockEnabled) {
+                                        containerColor = if (allGoals.isNotEmpty()) {
                                             MaterialTheme.colorScheme.primaryContainer
                                         } else {
                                             MaterialTheme.colorScheme.surfaceContainerLow
                                         },
-                                        contentColor = if (lockSettings.lockEnabled) {
+                                        contentColor = if (allGoals.isNotEmpty()) {
                                             MaterialTheme.colorScheme.primary
                                         } else {
                                             MaterialTheme.colorScheme.onSurfaceVariant
                                         }
                                     ),
-                                    modifier = Modifier.testTag("security_settings_button")
+                                    modifier = Modifier.testTag("goals_topbar_button")
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.Security,
-                                        contentDescription = "Kunci Keamanan Aplikasi"
+                                        imageVector = Icons.Rounded.Savings,
+                                        contentDescription = "Target Dana (Goals)"
                                     )
                                 }
                             }
@@ -880,6 +842,9 @@ fun KasHomeScreen(
                         onNavigateBack = { currentNavTab = 0 },
                         onSelectTransaction = { selectedTransactionForDetail = it },
                         onShareReport = shareReport,
+                        pdfSignatures = pdfSignatures,
+                        onOpenSignatureDialog = { showSignatureDialog = true },
+                        onSharePosterPng = sharePosterPng,
                         modifier = Modifier.widthIn(max = 680.dp)
                     )
                 }
@@ -906,7 +871,6 @@ fun KasHomeScreen(
                         onShowMessage = { msg ->
                             scope.launch { snackbarHostState.showSnackbar(msg) }
                         },
-                        onOpenSecuritySettings = { showSecuritySheet = true },
                         modifier = Modifier.widthIn(max = 680.dp)
                     )
                 }
@@ -918,12 +882,11 @@ fun KasHomeScreen(
                             monthlyTrendPoints = analyticsData.monthlyTrendPoints,
                             goalsCount = allGoals.size,
                             goalsCollectedAmount = totalGoalsCollected,
-                            isAppLockEnabled = lockSettings.lockEnabled,
                             onQuickIuranClick = { showQuickIuranSheet = true },
                             onOpenHistoryClick = { currentNavTab = 1 },
                             onOpenReportsClick = { currentNavTab = 2 },
                             onOpenGoalsClick = { showGoalsScreen = true },
-                            onOpenSecurityClick = { showSecuritySheet = true },
+                            onOpenMatrixClick = { currentNavTab = 3 },
                             onExportPdfClick = shareReport,
                             onAddTransactionClick = {
                                 transactionToEdit = null
@@ -941,7 +904,6 @@ fun KasHomeScreen(
                             monthlyTrendPoints = analyticsData.monthlyTrendPoints,
                             goalsCount = allGoals.size,
                             goalsCollectedAmount = totalGoalsCollected,
-                            isAppLockEnabled = lockSettings.lockEnabled,
                             onFilterTypeChange = { viewModel.setFilterType(it) },
                             onCategoryFilterChange = { viewModel.setCategoryFilter(it) },
                             onResetFilters = { viewModel.resetFilters() },
@@ -949,7 +911,7 @@ fun KasHomeScreen(
                             onOpenHistoryClick = { currentNavTab = 1 },
                             onOpenReportsClick = { currentNavTab = 2 },
                             onOpenGoalsClick = { showGoalsScreen = true },
-                            onOpenSecurityClick = { showSecuritySheet = true },
+                            onOpenMatrixClick = { currentNavTab = 3 },
                             onExportPdfClick = shareReport,
                             onAddTransactionClick = {
                                 transactionToEdit = null
@@ -1079,21 +1041,15 @@ fun KasHomeScreen(
             onPrintPdf = printPdfReport,
             onSharePdf = sharePdfReport,
             onSavePdf = {
-                KasSecurityManager.beginExternalFlow()
                 runCatching {
                     savePdfLauncher.launch(KasPdfExporter.defaultPdfFileName())
-                }.onFailure {
-                    KasSecurityManager.endExternalFlow()
                 }
             },
             onOpenSignatureDialog = { showSignatureDialog = true },
             onSharePosterPng = sharePosterPng,
             onSavePosterPng = {
-                KasSecurityManager.beginExternalFlow()
                 runCatching {
                     savePosterLauncher.launch(VisualRecapPosterGenerator.defaultPosterFileName())
-                }.onFailure {
-                    KasSecurityManager.endExternalFlow()
                 }
             }
         )
@@ -1109,24 +1065,6 @@ fun KasHomeScreen(
                 scope.launch {
                     snackbarHostState.showSnackbar("Tanda tangan digital siap disertakan di PDF!")
                 }
-            }
-        )
-    }
-
-    if (showSecuritySheet) {
-        SecuritySettingsSheet(
-            sheetState = securitySheetState,
-            lockSettings = lockSettings,
-            onDismiss = { showSecuritySheet = false },
-            onSetupPin = { pin, enableImmediately ->
-                viewModel.setupPin(pin, enableImmediately)
-            },
-            onToggleLockEnabled = { viewModel.setLockEnabled(it) },
-            onToggleBiometricEnabled = { viewModel.setBiometricEnabled(it) },
-            onToggleLockOnBackground = { viewModel.setLockOnBackground(it) },
-            onClearSecurity = { viewModel.clearAppSecurity() },
-            onShowMessage = { msg ->
-                scope.launch { snackbarHostState.showSnackbar(msg) }
             }
         )
     }
@@ -1171,14 +1109,5 @@ fun KasHomeScreen(
             }
         )
     }
-
-        if (isAppLocked) {
-            BackHandler(enabled = true) {}
-            KasLockScreen(
-                lockSettings = lockSettings,
-                onVerifyPin = { pin -> viewModel.unlockAppWithPin(pin) },
-                onBiometricUnlocked = { viewModel.unlockAppWithBiometric() }
-            )
-        }
     }
 }
