@@ -1,12 +1,15 @@
 package com.example.data
 
 import androidx.annotation.Keep
+import androidx.room.ColumnInfo
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 
 private val INDONESIAN_LOCALE: Locale = Locale.forLanguageTag("id-ID")
 
@@ -63,7 +66,10 @@ enum class KasCategory(val displayName: String, val iconName: String, val defaul
 }
 
 @Keep
-@Entity(tableName = "transactions")
+@Entity(
+    tableName = "transactions",
+    indices = [Index(value = ["uuid"], unique = true)]
+)
 data class TransactionEntity(
     @PrimaryKey(autoGenerate = true)
     val id: Long = 0,
@@ -74,7 +80,9 @@ data class TransactionEntity(
     val dateMillis: Long = System.currentTimeMillis(),
     val personName: String = "", // Nama Siswa / Pengurus / PIC
     val notes: String = "",
-    val receiptUri: String = "" // Path internal foto bukti nota / struk
+    val receiptUri: String = "", // Path internal foto bukti nota / struk
+    @ColumnInfo(defaultValue = "''")
+    val uuid: String = UUID.randomUUID().toString()
 ) {
     val isIncome: Boolean
         get() = type.equals(TransactionType.PEMASUKAN.name, ignoreCase = true)

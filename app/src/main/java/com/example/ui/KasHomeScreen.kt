@@ -1,5 +1,6 @@
 package com.example.ui
 
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -7,6 +8,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -88,6 +90,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.backup.DriveAuthOutcome
+import com.example.backup.DriveBackupManager
 import com.example.data.KasPdfExporter
 import com.example.data.ReceiptImageStorage
 import com.example.data.TransactionEntity
@@ -130,8 +134,81 @@ fun KasHomeScreen(
     val pdfSignatures by viewModel.pdfSignatures.collectAsStateWithLifecycle()
     val allGoals by viewModel.allGoals.collectAsStateWithLifecycle()
     val totalGoalsCollected by viewModel.totalGoalsCollected.collectAsStateWithLifecycle()
+    val driveBackupSettings by viewModel.driveBackupSettings.collectAsStateWithLifecycle()
+    val backupUiState by viewModel.backupUiState.collectAsStateWithLifecycle()
     val historicalPayerNames = remember(allTransactions) {
         viewModel.getHistoricalPayerNames(allTransactions)
+    }
+
+    val homeDriveConsentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val tokenRes = DriveBackupManager.extractTokenFromIntent(context, result.data)
+            tokenRes.onSuccess { token ->
+                viewModel.backupToDriveWithToken(token) { _, msg ->
+                    scope.launch { snackbarHostState.showSnackbar(msg) }
+                }
+            }.onFailure { err ->
+                scope.launch {
+                    snackbarHostState.showSnackbar(err.localizedMessage ?: "Otorisasi Google Drive dibatalkan.")
+                }
+            }
+        } else {
+            scope.launch { snackbarHostState.showSnackbar("Persetujuan Google Drive dibatalkan.") }
+        }
+    }
+
+    val triggerHomeBackupNow: () -> Unit = {
+        if (driveBackupSettings.isConnected && !backupUiState.needsReauth) {
+            scope.launch {
+                when (val auth = DriveBackupManager.authorizeDrive(context)) {
+                    is DriveAuthOutcome.Authorized -> {
+                        viewModel.backupToDriveWithToken(auth.accessToken) { _, msg ->
+                            scope.launch { snackbarHostState.showSnackbar(msg) }
+                        }
+                    }
+
+                    is DriveAuthOutcome.NeedsConsent -> {
+                        runCatching {
+                            homeDriveConsentLauncher.launch(
+                                IntentSenderRequest.Builder(auth.pendingIntent.intentSender).build()
+                            )
+                        }.onFailure {
+                            snackbarHostState.showSnackbar("Gagal membuka persetujuan Google Drive.")
+                        }
+                    }
+
+                    is DriveAuthOutcome.Error -> {
+                        viewModel.exportLocalZipBackup { res ->
+                            res.onSuccess { (_, manifest) ->
+                                scope.launch {
+                                    snackbarHostState.showSnackbar(
+                                        "Arsip lokal .zip tersimpan (${manifest.transactionCount} transaksi). Drive gagal: ${auth.message}"
+                                    )
+                                }
+                            }.onFailure {
+                                scope.launch { snackbarHostState.showSnackbar(auth.message) }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            viewModel.exportLocalZipBackup { res ->
+                res.onSuccess { (_, manifest) ->
+                    scope.launch {
+                        snackbarHostState.showSnackbar(
+                            "Arsip lokal .zip tersimpan (${manifest.transactionCount} transaksi, ${manifest.photoCount} foto). Hubungkan Google Drive di tab Backup untuk salinan cloud."
+                        )
+                    }
+                }.onFailure { err ->
+                    scope.launch {
+                        snackbarHostState.showSnackbar(err.localizedMessage ?: "Gagal membuat arsip backup lokal.")
+                    }
+                }
+            }
+        }
     }
 
     var showSearchField by remember { mutableStateOf(false) }
@@ -892,7 +969,11 @@ fun KasHomeScreen(
                                 transactionToEdit = null
                                 showAddSheet = true
                             },
-                            onTransactionClick = { selectedTransactionForDetail = it }
+                            onTransactionClick = { selectedTransactionForDetail = it },
+                            driveBackupSettings = driveBackupSettings,
+                            isBackupBusy = backupUiState.isBusy,
+                            onBackupNowClick = triggerHomeBackupNow,
+                            onOpenBackupClick = { currentNavTab = 4 }
                         )
                     } else {
                         MainDashboardContent(
@@ -917,7 +998,11 @@ fun KasHomeScreen(
                                 transactionToEdit = null
                                 showAddSheet = true
                             },
-                            onTransactionClick = { selectedTransactionForDetail = it }
+                            onTransactionClick = { selectedTransactionForDetail = it },
+                            driveBackupSettings = driveBackupSettings,
+                            isBackupBusy = backupUiState.isBusy,
+                            onBackupNowClick = triggerHomeBackupNow,
+                            onOpenBackupClick = { currentNavTab = 4 }
                         )
                     }
                 }

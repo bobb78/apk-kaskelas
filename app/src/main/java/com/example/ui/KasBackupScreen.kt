@@ -22,9 +22,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDone
@@ -32,8 +32,10 @@ import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.LinkOff
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.SaveAlt
@@ -59,6 +61,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -75,13 +78,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.backup.BackupErrorType
+import com.example.backup.BackupInspectOutcome
 import com.example.backup.BackupUiState
 import com.example.backup.DriveAuthOutcome
 import com.example.backup.DriveBackupManager
 import com.example.backup.DriveBackupSettings
+import com.example.backup.LocalBackupFileInfo
 import com.example.backup.OkHttpGoogleDriveApi
 import com.example.backup.RestoreMode
 import com.example.data.formatRupiah
+import com.example.ui.components.BackupExportOptionsDialog
+import com.example.ui.components.RestorePasswordDialog
+import com.example.ui.components.RestorePreviewDialog
 import com.example.ui.theme.GeoBrandBlue
 import com.example.ui.theme.GeoNavy
 import com.example.ui.theme.GeoSoftBlueContainer
@@ -91,7 +100,10 @@ import com.example.ui.theme.kasGoldColor
 import com.example.ui.theme.kasGoldContainer
 import com.example.ui.theme.kasIncomeColor
 import com.example.ui.theme.kasIncomeContainer
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -100,8 +112,12 @@ private enum class PendingDriveAction {
     CONNECT,
     BACKUP_NOW,
     CHECK_REMOTE,
-    RESTORE_MERGE,
-    RESTORE_REPLACE
+    INSPECT_DRIVE_RESTORE
+}
+
+private enum class ExportOptionsTarget {
+    LOCAL_ZIP,
+    GOOGLE_DRIVE_ZIP
 }
 
 @Composable
@@ -119,8 +135,73 @@ fun KasBackupScreen(
     val roster by viewModel.studentRoster.collectAsStateWithLifecycle()
     val goals by viewModel.allGoals.collectAsStateWithLifecycle()
 
+    LaunchedEffect(Unit) {
+        viewModel.refreshLocalBackupArchive()
+    }
+
     var pendingAction by remember { mutableStateOf<PendingDriveAction?>(null) }
-    var pendingLocalJsonToRestore by remember { mutableStateOf<String?>(null) }
+    var pendingDrivePassword by remember { mutableStateOf<String?>(null) }
+    var pendingDriveFileIdToInspect by remember { mutableStateOf<String?>(null) }
+
+    var exportOptionsTarget by remember { mutableStateOf<ExportOptionsTarget?>(null) }
+    var pendingZipBytesToSave by remember { mutableStateOf<Pair<ByteArray, Int>?>(null) }
+    var pendingPasswordBytes by remember { mutableStateOf<Pair<String, ByteArray>?>(null) }
+    var passwordDialogError by remember { mutableStateOf<String?>(null) }
+    var pendingRestorePreview by remember { mutableStateOf<BackupInspectOutcome.Ready?>(null) }
+
+    fun handleInspectBytes(bytes: ByteArray, sourceLabel: String, password: String? = null) {
+        viewModel.inspectBackupBytes(
+            rawBytes = bytes,
+            sourceLabel = sourceLabel,
+            password = password
+        ) { outcome ->
+            when (outcome) {
+                BackupInspectOutcome.NeedsPassword -> {
+                    passwordDialogError = null
+                    pendingPasswordBytes = sourceLabel to bytes
+                }
+
+                is BackupInspectOutcome.Invalid -> {
+                    if (pendingPasswordBytes != null && outcome.errorType == BackupErrorType.WRONG_PASSWORD) {
+                        passwordDialogError = outcome.message
+                    } else {
+                        pendingPasswordBytes = null
+                        passwordDialogError = null
+                        onShowMessage(outcome.message)
+                    }
+                }
+
+                is BackupInspectOutcome.Ready -> {
+                    pendingPasswordBytes = null
+                    passwordDialogError = null
+                    pendingRestorePreview = outcome
+                }
+            }
+        }
+    }
+
+    val saveBackupZipLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri ->
+        val pendingZip = pendingZipBytesToSave
+        pendingZipBytesToSave = null
+        if (uri != null && pendingZip != null) {
+            scope.launch {
+                val writeResult = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(pendingZip.first)
+                        } ?: error("Gagal membuka berkas tujuan")
+                    }
+                }
+                if (writeResult.isSuccess) {
+                    onShowMessage("Backup .zip tersimpan (${transactions.size} transaksi, ${pendingZip.second} foto nota)!")
+                } else {
+                    onShowMessage("Gagal menulis file backup .zip.")
+                }
+            }
+        }
+    }
 
     val saveBackupJsonLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
@@ -145,23 +226,28 @@ fun KasBackupScreen(
         }
     }
 
-    val openBackupJsonLauncher = rememberLauncherForActivityResult(
+    val openBackupDocumentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            val readRes = runCatching {
-                context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
-                    it.readText()
-                } ?: error("Gagal membaca file backup")
-            }
-            readRes.onSuccess { content ->
-                if (content.isBlank()) {
-                    onShowMessage("File yang dipilih kosong.")
-                } else {
-                    pendingLocalJsonToRestore = content
+            scope.launch {
+                val readRes = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            input.readBytes()
+                        } ?: error("Gagal membaca file backup")
+                    }
                 }
-            }.onFailure {
-                onShowMessage("Gagal membaca file backup yang dipilih.")
+                readRes.onSuccess { bytes ->
+                    if (bytes.isEmpty()) {
+                        onShowMessage("File backup yang dipilih kosong.")
+                    } else {
+                        val fileName = uri.lastPathSegment?.substringAfterLast('/') ?: "File Pilihan"
+                        handleInspectBytes(bytes, fileName)
+                    }
+                }.onFailure {
+                    onShowMessage("Gagal membaca file backup yang dipilih.")
+                }
             }
         }
     }
@@ -175,7 +261,9 @@ fun KasBackupScreen(
             }
 
             PendingDriveAction.BACKUP_NOW -> {
-                viewModel.backupToDriveWithToken(accessToken) { _, msg ->
+                val pwd = pendingDrivePassword
+                pendingDrivePassword = null
+                viewModel.backupToDriveWithToken(accessToken, password = pwd) { _, msg ->
                     onShowMessage(msg)
                 }
             }
@@ -186,15 +274,18 @@ fun KasBackupScreen(
                 }
             }
 
-            PendingDriveAction.RESTORE_MERGE -> {
-                viewModel.restoreFromDriveWithToken(accessToken, RestoreMode.MERGE_MISSING) { _, msg ->
-                    onShowMessage(msg)
-                }
-            }
-
-            PendingDriveAction.RESTORE_REPLACE -> {
-                viewModel.restoreFromDriveWithToken(accessToken, RestoreMode.REPLACE_ALL) { _, msg ->
-                    onShowMessage(msg)
+            PendingDriveAction.INSPECT_DRIVE_RESTORE -> {
+                val fileId = pendingDriveFileIdToInspect
+                pendingDriveFileIdToInspect = null
+                viewModel.downloadDriveBackupBytesForInspect(
+                    accessToken = accessToken,
+                    fileId = fileId
+                ) { downloadRes ->
+                    downloadRes.onSuccess { (label, bytes) ->
+                        handleInspectBytes(bytes, label)
+                    }.onFailure { err ->
+                        onShowMessage(err.localizedMessage ?: "Gagal mengunduh file backup dari Google Drive.")
+                    }
                 }
             }
         }
@@ -252,7 +343,7 @@ fun KasBackupScreen(
             if (!backupSettings.isConnected || uiState.needsReauth) {
                 launchWithDriveAuth(PendingDriveAction.CONNECT)
             } else {
-                launchWithDriveAuth(PendingDriveAction.BACKUP_NOW)
+                exportOptionsTarget = ExportOptionsTarget.GOOGLE_DRIVE_ZIP
             }
         },
         onUpdateSettings = { updated ->
@@ -266,15 +357,40 @@ fun KasBackupScreen(
             }
         },
         onCheckRemoteBackup = { launchWithDriveAuth(PendingDriveAction.CHECK_REMOTE) },
-        onRestoreBackup = { mode ->
-            launchWithDriveAuth(
-                if (mode == RestoreMode.REPLACE_ALL) PendingDriveAction.RESTORE_REPLACE
-                else PendingDriveAction.RESTORE_MERGE
-            )
+        onRestoreBackup = { _ ->
+            pendingDriveFileIdToInspect = uiState.remoteBackup?.fileId
+            launchWithDriveAuth(PendingDriveAction.INSPECT_DRIVE_RESTORE)
+        },
+        onInspectDriveBackup = { selectedFileId ->
+            pendingDriveFileIdToInspect = selectedFileId ?: uiState.remoteBackup?.fileId
+            launchWithDriveAuth(PendingDriveAction.INSPECT_DRIVE_RESTORE)
         },
         onDisconnect = {
             viewModel.disconnectDriveAccount {
                 onShowMessage("Akun Google Drive berhasil diputuskan.")
+            }
+        },
+        onExportLocalZipClick = {
+            exportOptionsTarget = ExportOptionsTarget.LOCAL_ZIP
+        },
+        onImportLocalZipClick = {
+            runCatching {
+                openBackupDocumentLauncher.launch(arrayOf("application/zip", "application/json", "application/octet-stream", "*/*"))
+            }.onFailure {
+                onShowMessage("Pemilih berkas tidak tersedia pada perangkat ini.")
+            }
+        },
+        onInspectLocalArchiveFile = { info ->
+            scope.launch {
+                val bytes = withContext(Dispatchers.IO) {
+                    runCatching { File(info.filePath).readBytes() }.getOrNull()
+                }
+                if (bytes == null || bytes.isEmpty()) {
+                    onShowMessage("File arsip '${info.fileName}' tidak ditemukan.")
+                    viewModel.refreshLocalBackupArchive()
+                } else {
+                    handleInspectBytes(bytes, info.fileName)
+                }
             }
         },
         onExportLocalJsonClick = {
@@ -287,7 +403,7 @@ fun KasBackupScreen(
         },
         onImportLocalJsonClick = {
             runCatching {
-                openBackupJsonLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                openBackupDocumentLauncher.launch(arrayOf("application/zip", "application/json", "text/plain", "*/*"))
             }.onFailure {
                 onShowMessage("Pemilih berkas tidak tersedia pada perangkat ini.")
             }
@@ -295,90 +411,79 @@ fun KasBackupScreen(
         modifier = modifier
     )
 
-    val localJsonPending = pendingLocalJsonToRestore
-    if (localJsonPending != null) {
-        val expenseClr = kasExpenseColor()
-        AlertDialog(
-            onDismissRequest = { pendingLocalJsonToRestore = null },
-            modifier = Modifier.testTag("local_restore_confirm_dialog"),
-            title = {
-                Text(
-                    text = "Pulihkan dari File Backup",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 17.sp
-                )
+    val activeExportTarget = exportOptionsTarget
+    if (activeExportTarget != null) {
+        BackupExportOptionsDialog(
+            title = if (activeExportTarget == ExportOptionsTarget.GOOGLE_DRIVE_ZIP) {
+                "Cadangkan .zip ke Google Drive"
+            } else {
+                "Simpan Arsip Backup (.zip)"
             },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Pilih cara memulihkan data dari file JSON lokal:",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    OutlinedCard(
-                        onClick = {
-                            val raw = localJsonPending
-                            pendingLocalJsonToRestore = null
-                            viewModel.restoreFromLocalJson(raw, RestoreMode.MERGE_MISSING) { _, msg ->
-                                onShowMessage(msg)
+            confirmLabel = if (activeExportTarget == ExportOptionsTarget.GOOGLE_DRIVE_ZIP) {
+                "Unggah ke Drive"
+            } else {
+                "Simpan File .zip"
+            },
+            onDismiss = { exportOptionsTarget = null },
+            onConfirm = { password ->
+                exportOptionsTarget = null
+                if (activeExportTarget == ExportOptionsTarget.GOOGLE_DRIVE_ZIP) {
+                    pendingDrivePassword = password
+                    launchWithDriveAuth(PendingDriveAction.BACKUP_NOW)
+                } else {
+                    viewModel.exportLocalZipBackup(password = password) { res ->
+                        res.onSuccess { (bytes, manifest) ->
+                            pendingZipBytesToSave = bytes to manifest.photoCount
+                            val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+                            val suffix = if (!password.isNullOrBlank()) "_enc.zip" else ".zip"
+                            val launcherStarted = runCatching {
+                                saveBackupZipLauncher.launch("KasKelas_Backup_$stamp$suffix")
+                            }.isSuccess
+                            if (!launcherStarted) {
+                                pendingZipBytesToSave = null
+                                onShowMessage("Arsip .zip tersimpan di folder cadangan aplikasi (${manifest.photoCount} foto).")
                             }
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("local_restore_mode_merge"),
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
-                            Text(
-                                text = RestoreMode.MERGE_MISSING.title,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = "Tambahkan transaksi & anggota dari file tanpa menghapus data lokal saat ini.",
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-
-                    OutlinedCard(
-                        onClick = {
-                            val raw = localJsonPending
-                            pendingLocalJsonToRestore = null
-                            viewModel.restoreFromLocalJson(raw, RestoreMode.REPLACE_ALL) { _, msg ->
-                                onShowMessage(msg)
-                            }
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("local_restore_mode_replace"),
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, expenseClr.copy(alpha = 0.4f))
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
-                            Text(
-                                text = RestoreMode.REPLACE_ALL.title,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp,
-                                color = expenseClr
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = "Ganti seluruh data lokal dengan isi file cadangan JSON.",
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                        }.onFailure { err ->
+                            onShowMessage(err.localizedMessage ?: "Gagal membuat file backup .zip.")
                         }
                     }
                 }
+            }
+        )
+    }
+
+    val pendingPwd = pendingPasswordBytes
+    if (pendingPwd != null) {
+        RestorePasswordDialog(
+            sourceLabel = pendingPwd.first,
+            errorMessage = passwordDialogError,
+            onDismiss = {
+                pendingPasswordBytes = null
+                passwordDialogError = null
             },
-            confirmButton = {
-                TextButton(onClick = { pendingLocalJsonToRestore = null }) {
-                    Text("Batal")
+            onConfirm = { enteredPassword ->
+                handleInspectBytes(
+                    bytes = pendingPwd.second,
+                    sourceLabel = pendingPwd.first,
+                    password = enteredPassword
+                )
+            }
+        )
+    }
+
+    val previewReady = pendingRestorePreview
+    if (previewReady != null) {
+        RestorePreviewDialog(
+            preview = previewReady.preview,
+            isBusy = uiState.isBusy,
+            onDismiss = { pendingRestorePreview = null },
+            onConfirmRestore = { chosenMode ->
+                val dataToRestore = previewReady.data
+                viewModel.confirmAndExecuteRestore(dataToRestore, chosenMode) { success, msg ->
+                    if (success) {
+                        pendingRestorePreview = null
+                    }
+                    onShowMessage(msg)
                 }
             }
         )
@@ -400,7 +505,11 @@ fun KasBackupContent(
     modifier: Modifier = Modifier,
     localGoalCount: Int = 0,
     onExportLocalJsonClick: () -> Unit = {},
-    onImportLocalJsonClick: () -> Unit = {}
+    onImportLocalJsonClick: () -> Unit = {},
+    onExportLocalZipClick: () -> Unit = onExportLocalJsonClick,
+    onImportLocalZipClick: () -> Unit = onImportLocalJsonClick,
+    onInspectLocalArchiveFile: (LocalBackupFileInfo) -> Unit = {},
+    onInspectDriveBackup: ((fileId: String?) -> Unit)? = null
 ) {
     val isDark = LocalKasIsDark.current
     val incomeColor = kasIncomeColor()
@@ -426,7 +535,7 @@ fun KasBackupContent(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 1. Hero Card: Google Drive Connection & Backup Status
+        // 1. Hero Card: Google Drive Connection & Honest Backup Status
         item {
             Card(
                 modifier = Modifier
@@ -468,7 +577,7 @@ fun KasBackupContent(
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Backup Google Drive",
+                                    text = "Backup Google Drive (.zip)",
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 16.sp,
                                     color = heroTextColor,
@@ -511,7 +620,7 @@ fun KasBackupContent(
                         }
                     }
 
-                    // Local data summary & last backup timestamp
+                    // Local data summary & honest timestamps
                     Surface(
                         color = Color.White.copy(alpha = 0.10f),
                         shape = RoundedCornerShape(14.dp),
@@ -527,13 +636,20 @@ fun KasBackupContent(
                                 fontWeight = FontWeight.SemiBold,
                                 color = heroTextColor
                             )
-                            val lastTimeStr = if (settings.lastBackupMillis > 0L) {
+                            val localTimeStr = if (settings.localLastSuccessAt > 0L) {
+                                dateFormatter.format(Date(settings.localLastSuccessAt))
+                            } else {
+                                "Belum pernah"
+                            }
+                            val driveTimeStr = if (settings.driveLastSuccessAt > 0L) {
+                                dateFormatter.format(Date(settings.driveLastSuccessAt))
+                            } else if (settings.lastBackupMillis > 0L) {
                                 dateFormatter.format(Date(settings.lastBackupMillis))
                             } else {
                                 "Belum pernah"
                             }
                             Text(
-                                text = "Backup Terakhir: $lastTimeStr",
+                                text = "Sukses Lokal: $localTimeStr • Sukses Drive: $driveTimeStr",
                                 fontSize = 11.sp,
                                 color = heroSubTextColor
                             )
@@ -544,6 +660,28 @@ fun KasBackupContent(
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            if (settings.driveErrorType != BackupErrorType.NONE && !settings.driveLastError.isNullOrBlank()) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(top = 4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ErrorOutline,
+                                        contentDescription = null,
+                                        tint = Color(0xFFFCA5A5),
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = settings.driveLastError,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color(0xFFFECACA),
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -558,7 +696,7 @@ fun KasBackupContent(
                                 trackColor = Color.White.copy(alpha = 0.18f)
                             )
                             Text(
-                                text = uiState.busyMessage ?: "Menyinkronkan dengan Google Drive...",
+                                text = uiState.busyMessage ?: "Memproses arsip backup...",
                                 fontSize = 11.sp,
                                 color = heroSubTextColor
                             )
@@ -634,14 +772,13 @@ fun KasBackupContent(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "Room Database dicadangkan otomatis di latar belakang",
+                                text = "Arsip .zip (+ foto nota) dicadangkan otomatis & disimpan maks 5 file terbaru",
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
 
-                    // Switch 1: Scheduled Periodic Backup
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -668,7 +805,7 @@ fun KasBackupContent(
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = "Sinkronisasi rutin otomatis di latar belakang",
+                                    text = "Sinkronisasi rutin dengan backoff eksponensial",
                                     fontSize = 11.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -687,7 +824,6 @@ fun KasBackupContent(
                         )
                     }
 
-                    // Frequency Selector
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
                             text = "Frekuensi Backup Terjadwal",
@@ -725,7 +861,6 @@ fun KasBackupContent(
                         }
                     }
 
-                    // Switch 2: Sync immediately when Room DB changes
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -762,7 +897,6 @@ fun KasBackupContent(
                         )
                     }
 
-                    // Switch 3: Wi-Fi only constraint
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -811,7 +945,7 @@ fun KasBackupContent(
             }
         }
 
-        // 3. Restore from Google Drive Card
+        // 3. Restore from Google Drive Card (with Safe Preview & 5-file history)
         item {
             Card(
                 modifier = Modifier
@@ -836,13 +970,13 @@ fun KasBackupContent(
                         Spacer(modifier = Modifier.width(8.dp))
                         Column {
                             Text(
-                                text = "Pulihkan Data (Ganti HP / Instal Ulang)",
+                                text = "Pulihkan dari Google Drive",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 15.sp,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "Kembalikan riwayat transaksi & daftar anggota dari Google Drive",
+                                text = "Pratinjau isi backup & checksum sebelum memulihkan data",
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -872,10 +1006,12 @@ fun KasBackupContent(
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = "Backup Tersedia di Google Drive",
+                                        text = "Backup Tersedia (${remote.fileName})",
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 12.sp,
-                                        color = incomeColor
+                                        color = incomeColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                                 Text(
@@ -905,11 +1041,61 @@ fun KasBackupContent(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = "Ketuk 'Periksa Backup' untuk mengecek file cadangan terbaru di Google Drive Anda.",
+                                text = "Ketuk 'Periksa Backup' untuk melihat hingga 5 arsip cadangan terbaru di Google Drive Anda.",
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(12.dp)
                             )
+                        }
+                    }
+
+                    if (uiState.remoteBackupsList.size > 1) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Arsip Drive Tersimpan (${uiState.remoteBackupsList.size}):",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            uiState.remoteBackupsList.take(5).forEach { driveFile ->
+                                OutlinedCard(
+                                    onClick = {
+                                        onInspectDriveBackup?.invoke(driveFile.fileId)
+                                            ?: run { showRestoreDialog = true }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = driveFile.fileName,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "${dateFormatter.format(Date(driveFile.modifiedTimeMillis))} • ${driveFile.transactionCount ?: 0} transaksi",
+                                                fontSize = 11.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Text(
+                                            text = "Pratinjau",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -942,7 +1128,13 @@ fun KasBackupContent(
                         }
 
                         FilledTonalButton(
-                            onClick = { showRestoreDialog = true },
+                            onClick = {
+                                if (onInspectDriveBackup != null) {
+                                    onInspectDriveBackup.invoke(uiState.remoteBackup?.fileId)
+                                } else {
+                                    showRestoreDialog = true
+                                }
+                            },
                             enabled = !uiState.isBusy,
                             modifier = Modifier
                                 .weight(1f)
@@ -973,7 +1165,7 @@ fun KasBackupContent(
             }
         }
 
-        // 4. Offline Local JSON File Backup & Restore Card (works without Google OAuth)
+        // 4. Local .ZIP (with Photos + optional AES-256 Encryption) & Legacy .JSON Backup Card
         item {
             Card(
                 modifier = Modifier
@@ -991,26 +1183,85 @@ fun KasBackupContent(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
-                            imageVector = Icons.Rounded.SaveAlt,
+                            imageVector = Icons.Rounded.Archive,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Column {
                             Text(
-                                text = "Backup File Lokal (Offline JSON)",
+                                text = "Backup File Lokal (.zip & JSON)",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 15.sp,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "Simpan atau pindahkan data ke HP lain tanpa perlu login Google",
+                                text = "Arsip .zip membawa foto nota + SHA-256 (opsional enkripsi AES-256) & mendukung impor .json v2.0/v2.1",
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
 
+                    // Primary .zip buttons
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = onExportLocalZipClick,
+                            enabled = !uiState.isBusy,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("export_local_zip_button"),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Archive,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Simpan (.zip)",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        FilledTonalButton(
+                            onClick = onImportLocalZipClick,
+                            enabled = !uiState.isBusy,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("import_local_zip_button"),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.primary
+                            )
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.FolderOpen,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Impor (.zip/.json)",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    // Legacy JSON actions row (preserves existing testTags)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -1039,18 +1290,14 @@ fun KasBackupContent(
                             )
                         }
 
-                        FilledTonalButton(
+                        OutlinedButton(
                             onClick = onImportLocalJsonClick,
                             enabled = !uiState.isBusy,
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
                                 .testTag("import_local_json_button"),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                contentColor = MaterialTheme.colorScheme.primary
-                            )
+                            shape = RoundedCornerShape(12.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.FolderOpen,
@@ -1061,10 +1308,72 @@ fun KasBackupContent(
                             Text(
                                 text = "Impor (.json)",
                                 fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
+                                fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                        }
+                    }
+
+                    if (uiState.localBackupsList.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "5 Cadangan Lokal Terbaru:",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            uiState.localBackupsList.take(5).forEach { fileInfo ->
+                                OutlinedCard(
+                                    onClick = { onInspectLocalArchiveFile(fileInfo) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.weight(1f),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            if (fileInfo.isEncrypted) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Lock,
+                                                    contentDescription = "Terenkripsi",
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                            }
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = fileInfo.fileName,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                val kb = (fileInfo.sizeBytes / 1024L).coerceAtLeast(1L)
+                                                Text(
+                                                    text = "${dateFormatter.format(Date(fileInfo.modifiedTimeMillis))} • ${kb} KB",
+                                                    fontSize = 11.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = "Pulihkan",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1095,13 +1404,13 @@ fun KasBackupContent(
                         Spacer(modifier = Modifier.width(10.dp))
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
-                                text = "Lokasi & Cakupan Backup",
+                                text = "Keamanan Backup & Cakupan Data",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 13.sp,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "Disimpan aman di folder '${OkHttpGoogleDriveApi.BACKUP_FOLDER_NAME}/${OkHttpGoogleDriveApi.BACKUP_FILE_NAME}' pada Google Drive pribadi Anda atau sebagai file JSON lokal. Mencakup seluruh transaksi Room Database, kantong target dana (Goals), daftar anggota kelas, dan pengaturan target iuran.",
+                                text = "Arsip .zip disimpan di folder '${OkHttpGoogleDriveApi.BACKUP_FOLDER_NAME}' Google Drive Anda & memori lokal (5 backup terakhir). Berisi transaksi Room DB, lampiran foto nota terkompresi (JPEG maks 1600px), Target Dana & setoran, daftar anggota, dan pengaturan kas. Pemulihan selalu membuat snapshot pre_restore dalam satu transaksi atomik.",
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1134,6 +1443,7 @@ fun KasBackupContent(
         }
     }
 
+    // Legacy fallback mode picker preserved for direct KasBackupContent UI unit tests
     if (showRestoreDialog) {
         AlertDialog(
             onDismissRequest = { showRestoreDialog = false },

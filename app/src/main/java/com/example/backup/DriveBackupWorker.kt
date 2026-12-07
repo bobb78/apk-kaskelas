@@ -5,8 +5,8 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 
 /**
- * WorkManager background worker that automatically syncs Room Database snapshots to Google Drive
- * periodically (every 12h/24h) or shortly after transactions/roster data change.
+ * WorkManager background worker that automatically syncs .zip backups to Google Drive
+ * with exponential backoff and honest error/timestamp recording (never fakes success).
  */
 class DriveBackupWorker(
     appContext: Context,
@@ -15,8 +15,34 @@ class DriveBackupWorker(
 
     override suspend fun doWork(): Result {
         val settings = DriveBackupManager.getSettings(applicationContext)
-        if (!settings.autoBackupEnabled || !settings.isConnected) {
+        if (!settings.autoBackupEnabled) {
             return Result.success()
+        }
+        if (!settings.isConnected) {
+            DriveBackupManager.recordDriveError(
+                applicationContext,
+                BackupErrorType.NOT_SIGNED_IN,
+                BackupErrorType.NOT_SIGNED_IN.label
+            )
+            return Result.failure()
+        }
+
+        if (settings.wifiOnly && !DriveBackupManager.hasWifiConnection(applicationContext)) {
+            DriveBackupManager.recordDriveError(
+                applicationContext,
+                BackupErrorType.NO_WIFI,
+                BackupErrorType.NO_WIFI.label
+            )
+            return Result.retry()
+        }
+
+        if (!DriveBackupManager.hasInternetConnection(applicationContext)) {
+            DriveBackupManager.recordDriveError(
+                applicationContext,
+                BackupErrorType.NO_NETWORK,
+                BackupErrorType.NO_NETWORK.label
+            )
+            return Result.retry()
         }
 
         return when (val auth = DriveBackupManager.authorizeDrive(applicationContext)) {
@@ -29,35 +55,48 @@ class DriveBackupWorker(
                     Result.success()
                 } else {
                     val error = backupResult.exceptionOrNull()
-                    if (error is DriveAuthExpiredException) {
-                        DriveBackupManager.updateStatus(
-                            applicationContext,
-                            "Perlu otorisasi ulang Google Drive"
-                        )
-                        Result.failure()
-                    } else if (runAttemptCount < 3) {
-                        Result.retry()
-                    } else {
-                        Result.failure()
+                    when (error) {
+                        is DriveAuthExpiredException -> {
+                            DriveBackupManager.recordDriveError(
+                                applicationContext,
+                                BackupErrorType.TOKEN_EXPIRED,
+                                BackupErrorType.TOKEN_EXPIRED.label
+                            )
+                            Result.failure()
+                        }
+                        is DriveQuotaExceededException -> {
+                            DriveBackupManager.recordDriveError(
+                                applicationContext,
+                                BackupErrorType.DRIVE_FULL,
+                                BackupErrorType.DRIVE_FULL.label
+                            )
+                            Result.failure()
+                        }
+                        else -> {
+                            val (errType, msg) = DriveBackupManager.classifyDriveError(applicationContext, error)
+                            DriveBackupManager.recordDriveError(applicationContext, errType, msg)
+                            if (runAttemptCount < 4) Result.retry() else Result.failure()
+                        }
                     }
                 }
             }
 
             is DriveAuthOutcome.NeedsConsent -> {
-                DriveBackupManager.updateStatus(
+                DriveBackupManager.recordDriveError(
                     applicationContext,
-                    "Menunggu otorisasi ulang Google Drive"
+                    BackupErrorType.TOKEN_EXPIRED,
+                    "Token Google Drive habis / perlu persetujuan ulang."
                 )
                 Result.failure()
             }
 
             is DriveAuthOutcome.Error -> {
-                if (runAttemptCount < 3) {
-                    Result.retry()
-                } else {
-                    DriveBackupManager.updateStatus(applicationContext, auth.message)
-                    Result.failure()
-                }
+                DriveBackupManager.recordDriveError(
+                    applicationContext,
+                    BackupErrorType.UNKNOWN,
+                    auth.message
+                )
+                if (runAttemptCount < 4) Result.retry() else Result.failure()
             }
         }
     }

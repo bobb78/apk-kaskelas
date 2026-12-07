@@ -116,6 +116,55 @@ object ReceiptImageStorage {
         }
     }
 
+    /**
+     * Encodes an existing receipt photo as JPEG (quality 80), downscaling proportionally
+     * only when either dimension exceeds 1600px. Returns null if source is missing/unreadable.
+     */
+    fun exportReceiptJpegForBackup(context: Context, pathOrUri: String): ByteArray? {
+        if (pathOrUri.isBlank()) return null
+        return runCatching {
+            val bitmap = loadExactBoundedBitmap(context, pathOrUri, 1600) ?: return@runCatching null
+            try {
+                val out = java.io.ByteArrayOutputStream()
+                val ok = bitmap.compress(Bitmap.CompressFormat.JPEG, 80, out)
+                if (!ok) return@runCatching null
+                val bytes = out.toByteArray()
+                bytes.takeIf { it.isNotEmpty() }
+            } finally {
+                bitmap.recycle()
+            }
+        }.getOrNull()
+    }
+
+    fun getReceiptsDirectory(context: Context): File {
+        return File(context.filesDir, RECEIPTS_DIR).apply {
+            if (!exists()) mkdirs()
+        }
+    }
+
+    fun createPhotoStagingDirectory(context: Context): File {
+        val dir = File(context.filesDir, "receipts_staging_${System.currentTimeMillis()}")
+        if (dir.exists()) dir.deleteRecursively()
+        dir.mkdirs()
+        return dir
+    }
+
+    fun loadExactBoundedBitmap(context: Context?, pathOrUri: String, maxDim: Int): Bitmap? {
+        val decoded = loadBitmap(context, pathOrUri, maxDim) ?: return null
+        val w = decoded.width
+        val h = decoded.height
+        val maxSide = maxOf(w, h)
+        if (maxSide <= maxDim) return decoded
+        val scale = maxDim.toFloat() / maxSide.toFloat()
+        val targetW = (w * scale).toInt().coerceAtLeast(1)
+        val targetH = (h * scale).toInt().coerceAtLeast(1)
+        val scaled = Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
+        if (scaled !== decoded) {
+            decoded.recycle()
+        }
+        return scaled
+    }
+
     private fun decodeScaledBitmapFromUri(context: Context, uri: Uri, maxDim: Int): Bitmap? {
         val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         val openedBounds = context.contentResolver.openInputStream(uri)?.use { stream ->

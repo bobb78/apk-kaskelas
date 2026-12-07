@@ -4,10 +4,15 @@ import android.app.Application
 import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.backup.BackupErrorType
+import com.example.backup.BackupInspectOutcome
+import com.example.backup.BackupManifest
 import com.example.backup.BackupUiState
 import com.example.backup.DriveAuthExpiredException
 import com.example.backup.DriveBackupManager
 import com.example.backup.DriveBackupSettings
+import com.example.backup.InspectedBackupData
+import com.example.backup.KasZipBackupEngine
 import com.example.backup.RestoreMode
 import com.example.data.GoalContributionEntity
 import com.example.data.GoalEntity
@@ -126,7 +131,9 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
     private val _driveBackupSettings = MutableStateFlow(DriveBackupManager.getSettings(application))
     val driveBackupSettings: StateFlow<DriveBackupSettings> = _driveBackupSettings
 
-    private val _backupUiState = MutableStateFlow(BackupUiState())
+    private val _backupUiState = MutableStateFlow(
+        BackupUiState(localBackupsList = KasZipBackupEngine.listLocalBackups(application))
+    )
     val backupUiState: StateFlow<BackupUiState> = _backupUiState
 
     val unpaidSummary: StateFlow<UnpaidSummary>
@@ -768,6 +775,14 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
 
     // --- Google Drive Backup & Restore Actions ---
 
+    fun refreshLocalBackupArchive() {
+        val app = getApplication<Application>()
+        _driveBackupSettings.value = DriveBackupManager.getSettings(app)
+        _backupUiState.value = _backupUiState.value.copy(
+            localBackupsList = KasZipBackupEngine.listLocalBackups(app)
+        )
+    }
+
     fun updateDriveBackupSettings(newSettings: DriveBackupSettings) {
         val app = getApplication<Application>()
         DriveBackupManager.saveSettings(app, newSettings)
@@ -791,6 +806,8 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
                 val refreshed = DriveBackupManager.getSettings(app)
                 val updated = refreshed.copy(
                     autoBackupEnabled = true,
+                    driveErrorType = BackupErrorType.NONE,
+                    driveLastError = null,
                     lastBackupStatus = if (remoteMeta != null) {
                         "Terhubung • Backup ditemukan di Google Drive"
                     } else {
@@ -800,55 +817,69 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
                 DriveBackupManager.saveSettings(app, updated)
                 DriveBackupManager.syncWorkSchedule(app, updated)
                 _driveBackupSettings.value = updated
-                _backupUiState.value = BackupUiState(isBusy = false, remoteBackup = remoteMeta)
+                _backupUiState.value = _backupUiState.value.copy(
+                    isBusy = false,
+                    busyMessage = null,
+                    remoteBackup = remoteMeta,
+                    localBackupsList = KasZipBackupEngine.listLocalBackups(app),
+                    needsReauth = false
+                )
 
                 val localTxCount = allTransactions.value.size
                 if (remoteMeta == null && localTxCount > 0) {
-                    // First backup on this Drive account with existing local data
-                    backupToDriveWithToken(accessToken, onResult)
+                    backupToDriveWithToken(accessToken, onResult = onResult)
                 } else {
                     val msg = if (remoteMeta != null) {
-                        "Google Drive terhubung (${updated.connectedEmail ?: "Akun Google"}). Backup lama ditemukan (${remoteMeta.transactionCount ?: 0} transaksi)."
+                        "Google Drive terhubung (${updated.connectedEmail ?: "Akun Google"}). Backup ditemukan (${remoteMeta.transactionCount ?: 0} transaksi)."
                     } else {
                         "Google Drive terhubung! Backup otomatis telah diaktifkan."
                     }
                     onResult(true, msg)
                 }
             }.onFailure { err ->
+                val (errType, friendlyMsg) = DriveBackupManager.classifyDriveError(app, err)
+                DriveBackupManager.recordDriveError(app, errType, friendlyMsg)
                 _driveBackupSettings.value = DriveBackupManager.getSettings(app)
                 _backupUiState.value = _backupUiState.value.copy(
                     isBusy = false,
                     busyMessage = null,
                     needsReauth = err is DriveAuthExpiredException
                 )
-                onResult(false, err.localizedMessage ?: "Gagal memeriksa Google Drive.")
+                onResult(false, friendlyMsg)
             }
         }
     }
 
     fun backupToDriveWithToken(
         accessToken: String,
+        password: String? = null,
         onResult: (Boolean, String) -> Unit
     ) {
         val app = getApplication<Application>()
         viewModelScope.launch {
             _backupUiState.value = _backupUiState.value.copy(
                 isBusy = true,
-                busyMessage = "Mencadangkan Room Database ke Google Drive...",
+                busyMessage = "Membuat arsip .zip (+ foto nota) & mengunggah ke Drive...",
                 needsReauth = false
             )
-            val result = DriveBackupManager.performBackupNow(app, accessToken)
+            val result = DriveBackupManager.performBackupNow(
+                context = app,
+                accessToken = accessToken,
+                password = password
+            )
             val latestSettings = DriveBackupManager.getSettings(app)
             _driveBackupSettings.value = latestSettings
             result.onSuccess { meta ->
-                _backupUiState.value = BackupUiState(
+                _backupUiState.value = _backupUiState.value.copy(
                     isBusy = false,
+                    busyMessage = null,
                     remoteBackup = meta,
+                    localBackupsList = KasZipBackupEngine.listLocalBackups(app),
                     needsReauth = false
                 )
                 onResult(
                     true,
-                    "Backup berhasil! ${meta.transactionCount ?: latestSettings.lastBackedUpTransactionCount} transaksi tersimpan di Google Drive."
+                    "Backup .zip berhasil! ${meta.transactionCount ?: latestSettings.lastBackedUpTransactionCount} transaksi tersimpan di Google Drive & arsip lokal."
                 )
             }.onFailure { err ->
                 _backupUiState.value = _backupUiState.value.copy(
@@ -856,7 +887,7 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
                     busyMessage = null,
                     needsReauth = err is DriveAuthExpiredException
                 )
-                onResult(false, err.localizedMessage ?: "Gagal mencadangkan data ke Google Drive.")
+                onResult(false, latestSettings.driveLastError ?: err.localizedMessage ?: "Gagal mencadangkan data ke Google Drive.")
             }
         }
     }
@@ -869,31 +900,69 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _backupUiState.value = _backupUiState.value.copy(
                 isBusy = true,
-                busyMessage = "Memeriksa file backup di Google Drive...",
+                busyMessage = "Memeriksa daftar backup di Google Drive...",
                 needsReauth = false
             )
-            val result = DriveBackupManager.checkRemoteBackup(app, accessToken)
+            val api = com.example.backup.OkHttpGoogleDriveApi()
+            val listRes = runCatching {
+                DriveBackupManager.checkRemoteBackup(app, accessToken, api).getOrThrow()
+                api.listBackupFiles(accessToken)
+            }
             _driveBackupSettings.value = DriveBackupManager.getSettings(app)
-            result.onSuccess { meta ->
-                _backupUiState.value = BackupUiState(
+            listRes.onSuccess { list ->
+                val latest = list.firstOrNull()
+                _backupUiState.value = _backupUiState.value.copy(
                     isBusy = false,
-                    remoteBackup = meta,
+                    busyMessage = null,
+                    remoteBackup = latest,
+                    remoteBackupsList = list,
                     needsReauth = false
                 )
-                val msg = if (meta != null) {
-                    "Backup ditemukan: ${meta.transactionCount ?: 0} transaksi."
+                val msg = if (latest != null) {
+                    "${list.size} file backup ditemukan (terbaru: ${latest.fileName})."
                 } else {
                     "Belum ada file backup Kas Kelas di akun Google Drive ini."
                 }
                 onResult(true, msg)
             }.onFailure { err ->
+                val (errType, friendlyMsg) = DriveBackupManager.classifyDriveError(app, err)
+                DriveBackupManager.recordDriveError(app, errType, friendlyMsg)
+                _driveBackupSettings.value = DriveBackupManager.getSettings(app)
                 _backupUiState.value = _backupUiState.value.copy(
                     isBusy = false,
                     busyMessage = null,
                     needsReauth = err is DriveAuthExpiredException
                 )
-                onResult(false, err.localizedMessage ?: "Gagal memeriksa Google Drive.")
+                onResult(false, friendlyMsg)
             }
+        }
+    }
+
+    fun downloadDriveBackupBytesForInspect(
+        accessToken: String,
+        fileId: String? = null,
+        onResult: (Result<Pair<String, ByteArray>>) -> Unit
+    ) {
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            _backupUiState.value = _backupUiState.value.copy(
+                isBusy = true,
+                busyMessage = "Mengunduh & memverifikasi file backup dari Google Drive...",
+                needsReauth = false
+            )
+            val res = DriveBackupManager.downloadBackupBytesFromDrive(
+                context = app,
+                accessToken = accessToken,
+                fileId = fileId
+            ).map { (meta, bytes) ->
+                "Google Drive (${meta.fileName})" to bytes
+            }
+            _backupUiState.value = _backupUiState.value.copy(
+                isBusy = false,
+                busyMessage = null,
+                needsReauth = res.exceptionOrNull() is DriveAuthExpiredException
+            )
+            onResult(res)
         }
     }
 
@@ -917,6 +986,7 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
                 _backupUiState.value = _backupUiState.value.copy(
                     isBusy = false,
                     busyMessage = null,
+                    localBackupsList = KasZipBackupEngine.listLocalBackups(app),
                     needsReauth = false
                 )
                 val goalsSuffix = if (summary.restoredGoalsCount > 0) {
@@ -924,10 +994,15 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     ""
                 }
-                val msg = if (mode == RestoreMode.REPLACE_ALL) {
-                    "Pemulihan berhasil! ${summary.restoredTransactionsCount} transaksi, ${summary.restoredRosterCount} anggota$goalsSuffix dipulihkan."
+                val photoSuffix = if (summary.restoredPhotosCount > 0) {
+                    ", ${summary.restoredPhotosCount} foto nota"
                 } else {
-                    "Berhasil menggabungkan ${summary.restoredTransactionsCount} transaksi baru$goalsSuffix (${summary.skippedDuplicateCount} duplikat dilewati)."
+                    ""
+                }
+                val msg = if (mode == RestoreMode.REPLACE_ALL) {
+                    "Pemulihan berhasil! ${summary.restoredTransactionsCount} transaksi, ${summary.restoredRosterCount} anggota$goalsSuffix$photoSuffix dipulihkan."
+                } else {
+                    "Berhasil menggabungkan ${summary.restoredTransactionsCount} transaksi baru$goalsSuffix$photoSuffix (${summary.skippedDuplicateCount} duplikat dilewati)."
                 }
                 onResult(true, msg)
             }.onFailure { err ->
@@ -946,8 +1021,118 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             DriveBackupManager.disconnectAccount(app)
             _driveBackupSettings.value = DriveBackupManager.getSettings(app)
-            _backupUiState.value = BackupUiState()
+            _backupUiState.value = BackupUiState(
+                localBackupsList = KasZipBackupEngine.listLocalBackups(app)
+            )
             onComplete()
+        }
+    }
+
+    fun exportLocalZipBackup(
+        password: String? = null,
+        onResult: (Result<Pair<ByteArray, BackupManifest>>) -> Unit
+    ) {
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            _backupUiState.value = _backupUiState.value.copy(
+                isBusy = true,
+                busyMessage = if (password.isNullOrBlank()) {
+                    "Mengemas arsip backup .zip + foto nota..."
+                } else {
+                    "Mengenkripsi (AES-256-GCM) arsip backup .zip..."
+                }
+            )
+            val result = DriveBackupManager.createLocalZipBackup(
+                context = app,
+                password = password,
+                saveToArchive = true
+            )
+            _driveBackupSettings.value = DriveBackupManager.getSettings(app)
+            _backupUiState.value = _backupUiState.value.copy(
+                isBusy = false,
+                busyMessage = null,
+                localBackupsList = KasZipBackupEngine.listLocalBackups(app)
+            )
+            onResult(result)
+        }
+    }
+
+    fun inspectBackupBytes(
+        rawBytes: ByteArray,
+        sourceLabel: String,
+        password: String? = null,
+        onResult: (BackupInspectOutcome) -> Unit
+    ) {
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            _backupUiState.value = _backupUiState.value.copy(
+                isBusy = true,
+                busyMessage = if (password.isNullOrBlank()) {
+                    "Memverifikasi manifest, checksum & skema backup..."
+                } else {
+                    "Membuka enkripsi AES-256-GCM (PBKDF2 600rb)..."
+                }
+            )
+            val outcome = DriveBackupManager.inspectBackupBytes(
+                context = app,
+                rawBytes = rawBytes,
+                sourceLabel = sourceLabel,
+                password = password
+            )
+            _backupUiState.value = _backupUiState.value.copy(
+                isBusy = false,
+                busyMessage = null
+            )
+            onResult(outcome)
+        }
+    }
+
+    fun confirmAndExecuteRestore(
+        inspected: InspectedBackupData,
+        mode: RestoreMode,
+        onResult: (Boolean, String) -> Unit
+    ) {
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            _backupUiState.value = _backupUiState.value.copy(
+                isBusy = true,
+                busyMessage = "Membuat snapshot pre_restore & memulihkan dalam transaksi atomik..."
+            )
+            val res = runCatching {
+                DriveBackupManager.executeInspectedRestore(
+                    context = app,
+                    inspected = inspected,
+                    mode = mode
+                )
+            }
+            _studentRoster.value = KasReminderManager.getStudentRoster(app)
+            _reminderSettings.value = KasReminderManager.getSettings(app)
+            _driveBackupSettings.value = DriveBackupManager.getSettings(app)
+            _backupUiState.value = _backupUiState.value.copy(
+                isBusy = false,
+                busyMessage = null,
+                localBackupsList = KasZipBackupEngine.listLocalBackups(app)
+            )
+            res.onSuccess { summary ->
+                val goalsSuffix = if (summary.restoredGoalsCount > 0) {
+                    " & ${summary.restoredGoalsCount} target dana"
+                } else {
+                    ""
+                }
+                val photoSuffix = if (summary.restoredPhotosCount > 0) {
+                    ", ${summary.restoredPhotosCount} foto nota"
+                } else {
+                    ""
+                }
+                val msg = if (mode == RestoreMode.REPLACE_ALL) {
+                    "Pemulihan berhasil! ${summary.restoredTransactionsCount} transaksi, ${summary.restoredRosterCount} anggota$goalsSuffix$photoSuffix dipulihkan."
+                } else {
+                    "Berhasil menggabungkan ${summary.restoredTransactionsCount} transaksi$goalsSuffix$photoSuffix (${summary.skippedDuplicateCount} duplikat dilewati)."
+                }
+                onResult(true, msg)
+            }.onFailure { err ->
+                onResult(false, "Pemulihan dibatalkan (data aman): ${err.localizedMessage ?: "Kesalahan transaksi"}")
+            }
         }
     }
 

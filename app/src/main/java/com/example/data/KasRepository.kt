@@ -2,6 +2,7 @@ package com.example.data
 
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
+import java.util.UUID
 
 class KasRepository(
     private val transactionDao: TransactionDao,
@@ -34,19 +35,37 @@ class KasRepository(
     }
 
     suspend fun insert(transaction: TransactionEntity): Long {
-        return transactionDao.insertTransaction(transaction)
+        val normalized = if (transaction.uuid.isBlank()) {
+            transaction.copy(uuid = UUID.randomUUID().toString())
+        } else {
+            transaction
+        }
+        return transactionDao.insertTransaction(normalized)
     }
 
     suspend fun restoreTransaction(transaction: TransactionEntity): Long {
-        return transactionDao.insertTransaction(transaction)
+        val normalized = if (transaction.uuid.isBlank()) {
+            transaction.copy(uuid = UUID.randomUUID().toString())
+        } else {
+            transaction
+        }
+        return transactionDao.insertTransaction(normalized)
     }
 
     suspend fun insertAll(transactions: List<TransactionEntity>) {
-        transactionDao.insertTransactions(transactions)
+        val normalized = transactions.map { tx ->
+            if (tx.uuid.isBlank()) tx.copy(uuid = UUID.randomUUID().toString()) else tx
+        }
+        transactionDao.insertTransactions(normalized)
     }
 
     suspend fun update(transaction: TransactionEntity) {
-        transactionDao.updateTransaction(transaction)
+        val normalized = if (transaction.uuid.isBlank()) {
+            transaction.copy(uuid = UUID.randomUUID().toString())
+        } else {
+            transaction
+        }
+        transactionDao.updateTransaction(normalized)
     }
 
     suspend fun delete(transaction: TransactionEntity) {
@@ -64,11 +83,21 @@ class KasRepository(
     // --- Goals / Budgeting Buckets ---
 
     suspend fun insertGoal(goal: GoalEntity): Long {
-        return goalDao?.insertGoal(goal) ?: 0L
+        val normalized = if (goal.uuid.isBlank()) {
+            goal.copy(uuid = UUID.randomUUID().toString())
+        } else {
+            goal
+        }
+        return goalDao?.insertGoal(normalized) ?: 0L
     }
 
     suspend fun updateGoal(goal: GoalEntity) {
-        goalDao?.updateGoal(goal)
+        val normalized = if (goal.uuid.isBlank()) {
+            goal.copy(uuid = UUID.randomUUID().toString())
+        } else {
+            goal
+        }
+        goalDao?.updateGoal(normalized)
     }
 
     suspend fun deleteGoal(goal: GoalEntity) {

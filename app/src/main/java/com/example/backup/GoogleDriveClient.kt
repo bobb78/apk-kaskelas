@@ -7,14 +7,18 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
+import java.util.zip.ZipInputStream
 
 class DriveAuthExpiredException(message: String) : IOException(message)
+class DriveQuotaExceededException(message: String) : IOException(message)
 
 interface GoogleDriveApi {
     suspend fun fetchUserEmail(accessToken: String): String?
@@ -28,6 +32,49 @@ interface GoogleDriveApi {
         balance: Long
     ): DriveBackupMetadata
     suspend fun downloadBackupJson(accessToken: String, fileId: String): String
+
+    suspend fun listBackupFiles(accessToken: String): List<DriveBackupMetadata> {
+        return listOfNotNull(findLatestBackupFile(accessToken))
+    }
+
+    suspend fun uploadBackupZip(
+        accessToken: String,
+        zipBytes: ByteArray,
+        fileName: String,
+        transactionCount: Int,
+        rosterCount: Int,
+        balance: Long
+    ): DriveBackupMetadata {
+        // Fallback compatibility for test fakes that only implement uploadBackupJson:
+        val jsonContent = extractDataJsonIfZip(zipBytes) ?: zipBytes.toString(Charsets.UTF_8)
+        return uploadBackupJson(
+            accessToken = accessToken,
+            jsonContent = jsonContent,
+            existingFileId = null,
+            transactionCount = transactionCount,
+            rosterCount = rosterCount,
+            balance = balance
+        )
+    }
+
+    suspend fun downloadBackupBytes(accessToken: String, fileId: String): ByteArray {
+        return downloadBackupJson(accessToken, fileId).toByteArray(Charsets.UTF_8)
+    }
+
+    private fun extractDataJsonIfZip(bytes: ByteArray): String? {
+        return runCatching {
+            ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    if (!entry.isDirectory && entry.name.endsWith("data.json")) {
+                        return@runCatching zis.readBytes().toString(Charsets.UTF_8)
+                    }
+                    entry = zis.nextEntry
+                }
+                null
+            }
+        }.getOrNull()
+    }
 }
 
 class OkHttpGoogleDriveApi(
@@ -45,14 +92,14 @@ class OkHttpGoogleDriveApi(
         return parseEmailSafely(bodyStr)
     }
 
-    override suspend fun findLatestBackupFile(accessToken: String): DriveBackupMetadata? {
+    override suspend fun listBackupFiles(accessToken: String): List<DriveBackupMetadata> {
         val query = URLEncoder.encode(
-            "name = '$BACKUP_FILE_NAME' and trashed = false",
+            "(name contains '$ZIP_FILE_PREFIX' or name = '$BACKUP_FILE_NAME') and trashed = false",
             "UTF-8"
         )
         val fields = URLEncoder.encode("files(id,name,modifiedTime,size,appProperties)", "UTF-8")
         val orderBy = URLEncoder.encode("modifiedTime desc", "UTF-8")
-        val url = "$DRIVE_FILES_URL?q=$query&spaces=drive&fields=$fields&orderBy=$orderBy&pageSize=5"
+        val url = "$DRIVE_FILES_URL?q=$query&spaces=drive&fields=$fields&orderBy=$orderBy&pageSize=15"
 
         val request = Request.Builder()
             .url(url)
@@ -62,10 +109,71 @@ class OkHttpGoogleDriveApi(
 
         val responseBody = executeAndReadBody(request)
         val root = JSONObject(responseBody)
-        val files = root.optJSONArray("files") ?: return null
-        if (files.length() == 0) return null
-        val first = files.optJSONObject(0) ?: return null
-        return parseFileMetadata(first)
+        val files = root.optJSONArray("files") ?: return emptyList()
+        val results = mutableListOf<DriveBackupMetadata>()
+        for (i in 0 until files.length()) {
+            val item = files.optJSONObject(i) ?: continue
+            results.add(parseFileMetadata(item))
+        }
+        return results
+    }
+
+    override suspend fun findLatestBackupFile(accessToken: String): DriveBackupMetadata? {
+        return listBackupFiles(accessToken).firstOrNull()
+    }
+
+    override suspend fun uploadBackupZip(
+        accessToken: String,
+        zipBytes: ByteArray,
+        fileName: String,
+        transactionCount: Int,
+        rosterCount: Int,
+        balance: Long
+    ): DriveBackupMetadata {
+        val folderId = findOrCreateBackupFolder(accessToken)
+
+        val metadataJson = JSONObject().apply {
+            put("name", fileName)
+            put("mimeType", ZIP_MIME_TYPE)
+            put("description", "Backup otomatis Kas Kelas v2.2.0 (.zip + foto nota)")
+            if (!folderId.isNullOrBlank()) {
+                put("parents", JSONArray().put(folderId))
+            }
+            put("appProperties", JSONObject().apply {
+                put("txCount", transactionCount.toString())
+                put("rosterCount", rosterCount.toString())
+                put("balance", balance.toString())
+                put("schemaVersion", KasBackupPayload.CURRENT_SCHEMA_VERSION.toString())
+            })
+        }.toString()
+
+        val multipartBody = MultipartBody.Builder()
+            .setType("multipart/related".toMediaType())
+            .addPart(metadataJson.toRequestBody("application/json; charset=UTF-8".toMediaType()))
+            .addPart(zipBytes.toRequestBody(ZIP_MIME_TYPE.toMediaType()))
+            .build()
+
+        val fields = URLEncoder.encode("id,name,modifiedTime,size,appProperties", "UTF-8")
+        val request = Request.Builder()
+            .header("Authorization", "Bearer $accessToken")
+            .url("$DRIVE_UPLOAD_URL?uploadType=multipart&fields=$fields")
+            .post(multipartBody)
+            .build()
+
+        val responseBody = executeAndReadBody(request)
+        val uploaded = parseFileMetadata(JSONObject(responseBody))
+
+        // Enforce keeping the 5 newest backups on Google Drive
+        runCatching {
+            val allBackups = listBackupFiles(accessToken)
+            val toDelete = allBackups
+                .filter { it.fileId != uploaded.fileId }
+                .drop(MAX_REMOTE_BACKUPS - 1)
+            for (obsolete in toDelete) {
+                deleteFileQuietly(accessToken, obsolete.fileId)
+            }
+        }
+        return uploaded
     }
 
     override suspend fun uploadBackupJson(
@@ -119,12 +227,28 @@ class OkHttpGoogleDriveApi(
     }
 
     override suspend fun downloadBackupJson(accessToken: String, fileId: String): String {
+        return downloadBackupBytes(accessToken, fileId).toString(Charsets.UTF_8)
+    }
+
+    override suspend fun downloadBackupBytes(accessToken: String, fileId: String): ByteArray {
         val request = Request.Builder()
             .url("$DRIVE_FILES_URL/$fileId?alt=media")
             .header("Authorization", "Bearer $accessToken")
             .get()
             .build()
-        return executeAndReadBody(request)
+        return executeAndReadBytes(request)
+    }
+
+    private fun deleteFileQuietly(accessToken: String, fileId: String) {
+        if (fileId.isBlank()) return
+        runCatching {
+            val request = Request.Builder()
+                .url("$DRIVE_FILES_URL/$fileId")
+                .header("Authorization", "Bearer $accessToken")
+                .delete()
+                .build()
+            httpClient.newCall(request).execute().use { /* ignored */ }
+        }
     }
 
     private fun findOrCreateBackupFolder(accessToken: String): String? {
@@ -163,22 +287,35 @@ class OkHttpGoogleDriveApi(
     }
 
     private fun executeAndReadBody(request: Request): String {
+        return executeAndReadBytes(request).toString(Charsets.UTF_8)
+    }
+
+    private fun executeAndReadBytes(request: Request): ByteArray {
         httpClient.newCall(request).execute().use { response ->
-            val bodyStr = response.body?.string().orEmpty()
-            checkAuthOrThrow(response.code, bodyStr)
+            val bytes = response.body?.bytes() ?: ByteArray(0)
+            val bodyStr = if (!response.isSuccessful) bytes.toString(Charsets.UTF_8) else ""
+            checkErrorOrThrow(response.code, bodyStr)
             if (!response.isSuccessful) {
                 throw IOException("Google Drive error (${response.code}): ${extractErrorMessage(bodyStr)}")
             }
-            return bodyStr
+            return bytes
         }
     }
 
-    private fun checkAuthOrThrow(code: Int, body: String) {
+    private fun checkErrorOrThrow(code: Int, body: String) {
         if (code == 401) {
-            throw DriveAuthExpiredException("Sesi otorisasi Google Drive berakhir, silakan hubungkan ulang.")
+            throw DriveAuthExpiredException("Token Google Drive habis, silakan login ulang.")
         }
         if (code == 403 && body.contains("insufficient", ignoreCase = true)) {
-            throw DriveAuthExpiredException("Izin Google Drive belum diberikan, silakan setujui akses Drive.")
+            throw DriveAuthExpiredException("Izin akses Google Drive belum disetujui.")
+        }
+        if (code == 403 && (body.contains("storageQuotaExceeded", ignoreCase = true) ||
+                body.contains("quotaExceeded", ignoreCase = true))
+        ) {
+            throw DriveQuotaExceededException("Penyimpanan Google Drive penuh.")
+        }
+        if (code == 507) {
+            throw DriveQuotaExceededException("Penyimpanan Google Drive penuh.")
         }
     }
 
@@ -228,16 +365,24 @@ class OkHttpGoogleDriveApi(
     companion object {
         const val BACKUP_FOLDER_NAME = "Kas Kelas Backup"
         const val BACKUP_FILE_NAME = "kaskelas_room_backup.json"
+        const val ZIP_FILE_PREFIX = "KasKelas_Backup_"
+        const val MAX_REMOTE_BACKUPS = 5
         private const val JSON_MIME_TYPE = "application/json"
+        private const val ZIP_MIME_TYPE = "application/zip"
         private const val USERINFO_URL = "https://www.googleapis.com/oauth2/v3/userinfo"
         private const val DRIVE_FILES_URL = "https://www.googleapis.com/drive/v3/files"
         private const val DRIVE_UPLOAD_URL = "https://www.googleapis.com/upload/drive/v3/files"
 
+        fun generateTimestampedZipName(nowMillis: Long = System.currentTimeMillis()): String {
+            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(nowMillis))
+            return "${ZIP_FILE_PREFIX}${stamp}.zip"
+        }
+
         private fun defaultClient(): OkHttpClient {
             return OkHttpClient.Builder()
                 .connectTimeout(20, TimeUnit.SECONDS)
-                .readTimeout(30, TimeUnit.SECONDS)
-                .writeTimeout(30, TimeUnit.SECONDS)
+                .readTimeout(45, TimeUnit.SECONDS)
+                .writeTimeout(45, TimeUnit.SECONDS)
                 .build()
         }
     }

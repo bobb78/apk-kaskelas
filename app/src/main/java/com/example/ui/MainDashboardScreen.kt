@@ -54,10 +54,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.backup.DriveBackupSettings
 import com.example.data.KasCategory
 import com.example.data.TransactionEntity
 import com.example.data.TransactionType
 import com.example.data.formatRupiahCompact
+import com.example.ui.components.HomeBackupStatusCard
 import com.example.ui.components.MonthlyCashflowBarChart
 import com.example.ui.components.RealtimeBalanceCard
 import com.example.ui.components.TransactionItemCard
@@ -83,6 +85,10 @@ fun MainDashboardScreen(
     onExportPdfClick: () -> Unit = {},
     onAddTransactionClick: () -> Unit = {},
     onTransactionClick: (TransactionEntity) -> Unit = {},
+    driveBackupSettings: DriveBackupSettings = DriveBackupSettings(),
+    isBackupBusy: Boolean = false,
+    onBackupNowClick: () -> Unit = {},
+    onOpenBackupClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val summary by transactionViewModel.summary.collectAsStateWithLifecycle()
@@ -117,6 +123,10 @@ fun MainDashboardScreen(
         onExportPdfClick = onExportPdfClick,
         onAddTransactionClick = onAddTransactionClick,
         onTransactionClick = onTransactionClick,
+        driveBackupSettings = driveBackupSettings,
+        isBackupBusy = isBackupBusy,
+        onBackupNowClick = onBackupNowClick,
+        onOpenBackupClick = onOpenBackupClick,
         modifier = modifier
     )
 }
@@ -143,6 +153,10 @@ fun MainDashboardContent(
     onExportPdfClick: () -> Unit,
     onAddTransactionClick: () -> Unit,
     onTransactionClick: (TransactionEntity) -> Unit,
+    driveBackupSettings: DriveBackupSettings = DriveBackupSettings(),
+    isBackupBusy: Boolean = false,
+    onBackupNowClick: () -> Unit = {},
+    onOpenBackupClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     LazyColumn(
@@ -159,6 +173,16 @@ fun MainDashboardContent(
         }
 
         if (showQuickActionsAndChart) {
+            // Backup Status Traffic Light Card (Hijau/Kuning/Merah + Cadangkan sekarang)
+            item {
+                HomeBackupStatusCard(
+                    settings = driveBackupSettings,
+                    isBusy = isBackupBusy,
+                    onBackupNowClick = onBackupNowClick,
+                    onManageBackupClick = onOpenBackupClick
+                )
+            }
+
             // 2. Quick Action Cards
             item {
                 Row(

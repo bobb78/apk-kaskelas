@@ -3,8 +3,11 @@ package com.example.backup
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
+import androidx.room.withTransaction
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -13,10 +16,11 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
-import com.example.data.GoalContributionEntity
+import com.example.data.DatabaseSafetyManager
 import com.example.data.GoalDao
 import com.example.data.GoalEntity
 import com.example.data.KasDatabase
+import com.example.data.ReceiptImageStorage
 import com.example.data.TransactionDao
 import com.example.data.TransactionEntity
 import com.example.reminder.KasReminderManager
@@ -27,6 +31,12 @@ import com.google.android.gms.tasks.Task
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -51,6 +61,14 @@ object DriveBackupManager {
     private const val KEY_LAST_TX_COUNT = "last_tx_count"
     private const val KEY_LAST_RESTORE_MILLIS = "last_restore_millis"
 
+    private const val KEY_LOCAL_LAST_ATTEMPT_AT = "local_last_attempt_at"
+    private const val KEY_LOCAL_LAST_SUCCESS_AT = "local_last_success_at"
+    private const val KEY_LOCAL_LAST_ERROR = "local_last_error"
+    private const val KEY_DRIVE_LAST_ATTEMPT_AT = "drive_last_attempt_at"
+    private const val KEY_DRIVE_LAST_SUCCESS_AT = "drive_last_success_at"
+    private const val KEY_DRIVE_LAST_ERROR = "drive_last_error"
+    private const val KEY_DRIVE_ERROR_TYPE = "drive_error_type"
+
     const val UNIQUE_PERIODIC_WORK = "kas_drive_auto_backup_periodic"
     const val UNIQUE_IMMEDIATE_WORK = "kas_drive_auto_backup_immediate"
 
@@ -64,6 +82,9 @@ object DriveBackupManager {
 
     fun getSettings(context: Context): DriveBackupSettings {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val errTypeName = prefs.getString(KEY_DRIVE_ERROR_TYPE, BackupErrorType.NONE.name).orEmpty()
+        val parsedErrType = runCatching { BackupErrorType.valueOf(errTypeName) }
+            .getOrDefault(BackupErrorType.NONE)
         return DriveBackupSettings(
             autoBackupEnabled = prefs.getBoolean(KEY_AUTO_ENABLED, false),
             intervalHours = prefs.getInt(KEY_INTERVAL_HOURS, 24).let { if (it == 12) 12 else 24 },
@@ -76,7 +97,14 @@ object DriveBackupManager {
                 ?: "Belum pernah dicadangkan",
             lastBackupFileId = prefs.getString(KEY_LAST_FILE_ID, null)?.takeIf { it.isNotBlank() },
             lastBackedUpTransactionCount = prefs.getInt(KEY_LAST_TX_COUNT, 0),
-            lastRestoreMillis = prefs.getLong(KEY_LAST_RESTORE_MILLIS, 0L)
+            lastRestoreMillis = prefs.getLong(KEY_LAST_RESTORE_MILLIS, 0L),
+            localLastAttemptAt = prefs.getLong(KEY_LOCAL_LAST_ATTEMPT_AT, 0L),
+            localLastSuccessAt = prefs.getLong(KEY_LOCAL_LAST_SUCCESS_AT, 0L),
+            localLastError = prefs.getString(KEY_LOCAL_LAST_ERROR, null)?.takeIf { it.isNotBlank() },
+            driveLastAttemptAt = prefs.getLong(KEY_DRIVE_LAST_ATTEMPT_AT, 0L),
+            driveLastSuccessAt = prefs.getLong(KEY_DRIVE_LAST_SUCCESS_AT, 0L),
+            driveLastError = prefs.getString(KEY_DRIVE_LAST_ERROR, null)?.takeIf { it.isNotBlank() },
+            driveErrorType = parsedErrType
         )
     }
 
@@ -93,12 +121,83 @@ object DriveBackupManager {
             .putString(KEY_LAST_FILE_ID, settings.lastBackupFileId)
             .putInt(KEY_LAST_TX_COUNT, settings.lastBackedUpTransactionCount)
             .putLong(KEY_LAST_RESTORE_MILLIS, settings.lastRestoreMillis)
+            .putLong(KEY_LOCAL_LAST_ATTEMPT_AT, settings.localLastAttemptAt)
+            .putLong(KEY_LOCAL_LAST_SUCCESS_AT, settings.localLastSuccessAt)
+            .putString(KEY_LOCAL_LAST_ERROR, settings.localLastError)
+            .putLong(KEY_DRIVE_LAST_ATTEMPT_AT, settings.driveLastAttemptAt)
+            .putLong(KEY_DRIVE_LAST_SUCCESS_AT, settings.driveLastSuccessAt)
+            .putString(KEY_DRIVE_LAST_ERROR, settings.driveLastError)
+            .putString(KEY_DRIVE_ERROR_TYPE, settings.driveErrorType.name)
             .apply()
     }
 
     fun updateStatus(context: Context, status: String) {
         val current = getSettings(context)
         saveSettings(context, current.copy(lastBackupStatus = status))
+    }
+
+    fun recordDriveError(
+        context: Context,
+        errorType: BackupErrorType,
+        message: String,
+        attemptAt: Long = System.currentTimeMillis()
+    ) {
+        val current = getSettings(context)
+        saveSettings(
+            context,
+            current.copy(
+                driveLastAttemptAt = attemptAt,
+                driveLastError = message,
+                driveErrorType = errorType,
+                lastBackupStatus = message
+            )
+        )
+    }
+
+    fun classifyDriveError(context: Context, err: Throwable?): Pair<BackupErrorType, String> {
+        return when {
+            err is DriveAuthExpiredException -> {
+                BackupErrorType.TOKEN_EXPIRED to "Token Google Drive habis, silakan login ulang."
+            }
+            err is DriveQuotaExceededException -> {
+                BackupErrorType.DRIVE_FULL to "Penyimpanan Google Drive penuh."
+            }
+            err is UnknownHostException || err is ConnectException || err is SocketTimeoutException || err is IOException -> {
+                val settings = getSettings(context)
+                val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                val activeNet = cm?.activeNetwork
+                val caps = cm?.getNetworkCapabilities(activeNet)
+                val hasInternet = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+                val hasWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+                when {
+                    !hasInternet -> BackupErrorType.NO_NETWORK to BackupErrorType.NO_NETWORK.label
+                    settings.wifiOnly && !hasWifi -> BackupErrorType.NO_WIFI to BackupErrorType.NO_WIFI.label
+                    else -> BackupErrorType.UNKNOWN to (err.localizedMessage ?: "Gagal terhubung ke Google Drive.")
+                }
+            }
+            else -> {
+                val msg = err?.localizedMessage ?: "Gagal mencadangkan ke Google Drive."
+                when {
+                    msg.contains("quota", ignoreCase = true) || msg.contains("penuh", ignoreCase = true) ->
+                        BackupErrorType.DRIVE_FULL to BackupErrorType.DRIVE_FULL.label
+                    msg.contains("401", ignoreCase = true) || msg.contains("token", ignoreCase = true) ->
+                        BackupErrorType.TOKEN_EXPIRED to BackupErrorType.TOKEN_EXPIRED.label
+                    else -> BackupErrorType.UNKNOWN to msg
+                }
+            }
+        }
+    }
+
+    fun hasWifiConnection(context: Context): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+    }
+
+    fun hasInternetConnection(context: Context): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
 
     fun buildAuthorizationRequest(): AuthorizationRequest {
@@ -143,6 +242,8 @@ object DriveBackupManager {
             current.copy(
                 autoBackupEnabled = false,
                 connectedEmail = null,
+                driveErrorType = BackupErrorType.NOT_SIGNED_IN,
+                driveLastError = null,
                 lastBackupStatus = "Akun Google Drive diputuskan"
             )
         )
@@ -197,39 +298,234 @@ object DriveBackupManager {
         }
     }
 
+    suspend fun createLocalZipBackup(
+        context: Context,
+        password: String? = null,
+        saveToArchive: Boolean = true,
+        dao: TransactionDao = KasDatabase.getDatabase(context).transactionDao(),
+        goalDao: GoalDao? = KasDatabase.getDatabase(context).goalDao()
+    ): Result<Pair<ByteArray, BackupManifest>> = withContext(Dispatchers.IO) {
+        val attemptAt = System.currentTimeMillis()
+        val current = getSettings(context)
+        saveSettings(context, current.copy(localLastAttemptAt = attemptAt))
+
+        runCatching {
+            val payload = buildBackupPayload(
+                context = context,
+                accountEmail = "Backup Lokal",
+                dao = dao,
+                goalDao = goalDao
+            )
+            val (zipBytes, manifest) = KasZipBackupEngine.createZipBackupBytes(
+                context = context,
+                payload = payload,
+                password = password?.takeIf { it.isNotBlank() }
+            )
+            if (saveToArchive) {
+                KasZipBackupEngine.saveToLocalArchive(
+                    context = context,
+                    bytes = zipBytes,
+                    isEncrypted = !password.isNullOrBlank(),
+                    timestampMillis = attemptAt
+                )
+            }
+            val latest = getSettings(context)
+            saveSettings(
+                context,
+                latest.copy(
+                    localLastAttemptAt = attemptAt,
+                    localLastSuccessAt = attemptAt,
+                    localLastError = null,
+                    lastBackupMillis = maxOf(latest.lastBackupMillis, attemptAt),
+                    lastBackedUpTransactionCount = payload.transactions.size,
+                    lastBackupStatus = "Backup lokal .zip tersimpan (${payload.transactions.size} transaksi, ${manifest.photoCount} foto)"
+                )
+            )
+            zipBytes to manifest
+        }.onFailure { err ->
+            val latest = getSettings(context)
+            saveSettings(
+                context,
+                latest.copy(
+                    localLastAttemptAt = attemptAt,
+                    localLastError = err.localizedMessage ?: "Gagal membuat file backup lokal .zip."
+                )
+            )
+        }
+    }
+
+    suspend fun inspectBackupBytes(
+        context: Context,
+        rawBytes: ByteArray,
+        sourceLabel: String,
+        password: String? = null,
+        dao: TransactionDao = KasDatabase.getDatabase(context).transactionDao(),
+        goalDao: GoalDao? = KasDatabase.getDatabase(context).goalDao()
+    ): BackupInspectOutcome = withContext(Dispatchers.IO) {
+        KasZipBackupEngine.inspectBackupBytes(
+            context = context,
+            rawBytes = rawBytes,
+            sourceLabel = sourceLabel,
+            password = password,
+            dao = dao,
+            goalDao = goalDao
+        )
+    }
+
     suspend fun restoreFromLocalJson(
         context: Context,
         rawJson: String,
         mode: RestoreMode,
         dao: TransactionDao = KasDatabase.getDatabase(context).transactionDao(),
-        goalDao: GoalDao? = KasDatabase.getDatabase(context).goalDao()
+        goalDao: GoalDao? = KasDatabase.getDatabase(context).goalDao(),
+        database: KasDatabase? = null
     ): Result<RestoreSummary> = withContext(Dispatchers.IO) {
         runCatching {
             val payload = BackupJsonCodec.decodePayload(rawJson)
-            applyBackupPayload(
-                context = context,
+            val inspected = InspectedBackupData(
+                sourceLabel = "File JSON",
+                isZipArchive = false,
+                isEncrypted = false,
+                manifest = null,
                 payload = payload,
+                photoBytesByEntryPath = emptyMap()
+            )
+            executeInspectedRestore(
+                context = context,
+                inspected = inspected,
                 mode = mode,
                 dao = dao,
-                goalDao = goalDao
+                goalDao = goalDao,
+                database = database
             )
         }
     }
 
-    private suspend fun applyBackupPayload(
+    suspend fun executeInspectedRestore(
         context: Context,
+        inspected: InspectedBackupData,
+        mode: RestoreMode,
+        dao: TransactionDao = KasDatabase.getDatabase(context).transactionDao(),
+        goalDao: GoalDao? = KasDatabase.getDatabase(context).goalDao(),
+        database: KasDatabase? = null
+    ): RestoreSummary = withContext(Dispatchers.IO) {
+        // 1. Pre-restore DB snapshot before any mutation
+        DatabaseSafetyManager.createPreRestoreSnapshot(context)
+
+        // 2. Unpack photos from ZIP into temporary staging directory first
+        val stagingDir = ReceiptImageStorage.createPhotoStagingDirectory(context)
+        val receiptsDir = ReceiptImageStorage.getReceiptsDirectory(context)
+        val stagedPhotosToFinalMove = mutableListOf<Pair<File, File>>()
+
+        try {
+            val resolvedPhotoPathByTxUuid = mutableMapOf<String, String>()
+            for ((txUuid, entryPath) in inspected.payload.bundledPhotoPathsByTxUuid) {
+                val photoBytes = inspected.photoBytesByEntryPath[entryPath] ?: continue
+                val fileName = "receipt_${txUuid}_${System.currentTimeMillis()}.jpg"
+                val stagedFile = File(stagingDir, fileName)
+                stagedFile.outputStream().use { it.write(photoBytes) }
+                val finalFile = File(receiptsDir, fileName)
+                stagedPhotosToFinalMove.add(stagedFile to finalFile)
+                resolvedPhotoPathByTxUuid[txUuid] = finalFile.absolutePath
+            }
+
+            // 3. Execute ALL database mutations in a SINGLE atomic Room transaction
+            val dbOperation: suspend () -> Triple<Int, Int, Int> = {
+                applyDatabaseMutationsInsideTx(
+                    payload = inspected.payload,
+                    mode = mode,
+                    dao = dao,
+                    goalDao = goalDao,
+                    resolvedPhotoPathByTxUuid = resolvedPhotoPathByTxUuid
+                )
+            }
+
+            val (restoredTxCount, skippedCount, restoredGoalsCount) = if (database != null) {
+                database.withTransaction { dbOperation() }
+            } else {
+                // Only use KasDatabase singleton if caller didn't pass an injected test DB
+                val singleton = runCatching { KasDatabase.getDatabase(context) }.getOrNull()
+                if (singleton != null && singleton.openHelper.writableDatabase.isOpen) {
+                    singleton.withTransaction { dbOperation() }
+                } else {
+                    dbOperation()
+                }
+            }
+
+            // 4. Move staged photos to receipts/ ONLY after Room transaction committed successfully!
+            var movedPhotos = 0
+            for ((staged, finalTarget) in stagedPhotosToFinalMove) {
+                if (staged.exists()) {
+                    staged.copyTo(finalTarget, overwrite = true)
+                    movedPhotos++
+                }
+            }
+
+            // 5. Commit roster & reminder settings in SharedPreferences after DB success
+            val totalGoalsAfter = goalDao?.getAllGoalsSync()?.size ?: 0
+            val wasLocalRosterEmpty = KasReminderManager.getStudentRoster(context).isEmpty()
+            val restoredRoster = when (mode) {
+                RestoreMode.REPLACE_ALL -> inspected.payload.studentRoster
+                RestoreMode.MERGE_MISSING -> {
+                    val existingRoster = KasReminderManager.getStudentRoster(context)
+                    (existingRoster + inspected.payload.studentRoster).distinctBy { it.lowercase() }
+                }
+            }
+            KasReminderManager.saveStudentRoster(context, restoredRoster)
+            if (mode == RestoreMode.REPLACE_ALL || wasLocalRosterEmpty) {
+                KasReminderManager.saveSettings(context, inspected.payload.reminderSettings)
+            }
+
+            val totalAfter = dao.getAllTransactionsSync().size
+            RestoreSummary(
+                restoredTransactionsCount = restoredTxCount,
+                skippedDuplicateCount = skippedCount,
+                totalLocalTransactionsAfter = totalAfter,
+                restoredRosterCount = restoredRoster.size,
+                backupTimestampMillis = inspected.payload.exportedAtMillis,
+                mode = mode,
+                restoredGoalsCount = restoredGoalsCount,
+                totalLocalGoalsAfter = totalGoalsAfter,
+                restoredPhotosCount = movedPhotos
+            )
+        } finally {
+            stagingDir.deleteRecursively()
+        }
+    }
+
+    private suspend fun applyDatabaseMutationsInsideTx(
         payload: KasBackupPayload,
         mode: RestoreMode,
         dao: TransactionDao,
-        goalDao: GoalDao? = null
-    ): RestoreSummary {
+        goalDao: GoalDao?,
+        resolvedPhotoPathByTxUuid: Map<String, String>
+    ): Triple<Int, Int, Int> {
         var restoredTxCount = 0
         var skippedCount = 0
+
+        fun prepareTxForInsert(tx: TransactionEntity): TransactionEntity {
+            val cleanUuid = tx.uuid.trim().ifBlank { UUID.randomUUID().toString() }
+            val resolvedReceipt = resolvedPhotoPathByTxUuid[tx.uuid]
+                ?: resolvedPhotoPathByTxUuid[cleanUuid]
+                ?: tx.receiptUri
+            return tx.copy(
+                id = 0L,
+                uuid = cleanUuid,
+                receiptUri = resolvedReceipt
+            )
+        }
 
         when (mode) {
             RestoreMode.REPLACE_ALL -> {
                 dao.deleteAllTransactions()
-                val toInsert = payload.transactions.map { it.copy(id = 0L) }
+                val seenUuids = mutableSetOf<String>()
+                val toInsert = payload.transactions.map { prepareTxForInsert(it) }.map { tx ->
+                    if (!seenUuids.add(tx.uuid)) {
+                        tx.copy(uuid = UUID.randomUUID().toString())
+                    } else {
+                        tx
+                    }
+                }
                 if (toInsert.isNotEmpty()) {
                     dao.insertTransactions(toInsert)
                 }
@@ -238,14 +534,21 @@ object DriveBackupManager {
 
             RestoreMode.MERGE_MISSING -> {
                 val existing = dao.getAllTransactionsSync()
-                val existingKeys = existing.map { txDeduplicationKey(it) }.toMutableSet()
+                val existingKeys = mutableSetOf<String>()
+                for (tx in existing) {
+                    existingKeys.add(BackupJsonCodec.transactionDedupeKey(tx))
+                    existingKeys.add(BackupJsonCodec.legacyTransactionHash(tx))
+                }
                 val missingToInsert = mutableListOf<TransactionEntity>()
 
                 for (tx in payload.transactions) {
-                    val key = txDeduplicationKey(tx)
-                    if (key !in existingKeys) {
-                        existingKeys.add(key)
-                        missingToInsert.add(tx.copy(id = 0L))
+                    val uuidKey = tx.uuid.trim().takeIf { it.isNotBlank() }?.let { "uuid:$it" }
+                    val hashKey = BackupJsonCodec.legacyTransactionHash(tx)
+                    val existsAlready = (uuidKey != null && uuidKey in existingKeys) || hashKey in existingKeys
+                    if (!existsAlready) {
+                        if (uuidKey != null) existingKeys.add(uuidKey)
+                        existingKeys.add(hashKey)
+                        missingToInsert.add(prepareTxForInsert(tx))
                     } else {
                         skippedCount++
                     }
@@ -266,30 +569,43 @@ object DriveBackupManager {
                     goalDao.deleteAllGoals()
                     val idMap = mutableMapOf<Long, Long>()
                     for (goal in payload.goals) {
-                        val newId = goalDao.insertGoal(goal.copy(id = 0L))
+                        val cleanGoal = goal.copy(
+                            id = 0L,
+                            uuid = goal.uuid.trim().ifBlank { UUID.randomUUID().toString() }
+                        )
+                        val newId = goalDao.insertGoal(cleanGoal)
                         idMap[goal.id] = newId
                         restoredGoalsCount++
                     }
                     for (contrib in payload.goalContributions) {
                         val mappedGoalId = idMap[contrib.goalId] ?: continue
-                        goalDao.insertContribution(contrib.copy(id = 0L, goalId = mappedGoalId))
+                        val cleanContrib = contrib.copy(
+                            id = 0L,
+                            goalId = mappedGoalId,
+                            uuid = contrib.uuid.trim().ifBlank { UUID.randomUUID().toString() }
+                        )
+                        goalDao.insertContribution(cleanContrib)
                     }
                 }
 
                 RestoreMode.MERGE_MISSING -> {
                     val existingGoals = goalDao.getAllGoalsSync()
-                    val existingGoalsByKey = existingGoals.associateBy { goalDeduplicationKey(it) }.toMutableMap()
+                    val existingGoalsByKey = existingGoals.associateBy { BackupJsonCodec.goalDedupeKey(it) }.toMutableMap()
                     val idMap = mutableMapOf<Long, Long>()
                     val newlyInsertedGoalIds = mutableSetOf<Long>()
 
                     for (goal in payload.goals) {
-                        val key = goalDeduplicationKey(goal)
+                        val key = BackupJsonCodec.goalDedupeKey(goal)
                         val match = existingGoalsByKey[key]
                         if (match != null) {
                             idMap[goal.id] = match.id
                         } else {
-                            val newId = goalDao.insertGoal(goal.copy(id = 0L))
-                            val insertedGoal = goal.copy(id = newId)
+                            val cleanGoal = goal.copy(
+                                id = 0L,
+                                uuid = goal.uuid.trim().ifBlank { UUID.randomUUID().toString() }
+                            )
+                            val newId = goalDao.insertGoal(cleanGoal)
+                            val insertedGoal = cleanGoal.copy(id = newId)
                             existingGoalsByKey[key] = insertedGoal
                             idMap[goal.id] = newId
                             newlyInsertedGoalIds.add(newId)
@@ -299,16 +615,21 @@ object DriveBackupManager {
 
                     val existingContribs = goalDao.getAllContributionsSync()
                     val existingContribKeys = existingContribs.map {
-                        goalContribDeduplicationKey(it.goalId, it)
+                        BackupJsonCodec.goalContributionDedupeKey(it.goalId, it)
                     }.toMutableSet()
                     val existingGoalDeltas = mutableMapOf<Long, Long>()
 
                     for (contrib in payload.goalContributions) {
                         val mappedGoalId = idMap[contrib.goalId] ?: continue
-                        val cKey = goalContribDeduplicationKey(mappedGoalId, contrib)
+                        val cKey = BackupJsonCodec.goalContributionDedupeKey(mappedGoalId, contrib)
                         if (cKey !in existingContribKeys) {
                             existingContribKeys.add(cKey)
-                            goalDao.insertContribution(contrib.copy(id = 0L, goalId = mappedGoalId))
+                            val cleanContrib = contrib.copy(
+                                id = 0L,
+                                goalId = mappedGoalId,
+                                uuid = contrib.uuid.trim().ifBlank { UUID.randomUUID().toString() }
+                            )
+                            goalDao.insertContribution(cleanContrib)
                             if (mappedGoalId !in newlyInsertedGoalIds) {
                                 val delta = if (contrib.isWithdrawal) -contrib.amount else contrib.amount
                                 existingGoalDeltas[mappedGoalId] = (existingGoalDeltas[mappedGoalId] ?: 0L) + delta
@@ -331,33 +652,8 @@ object DriveBackupManager {
                 }
             }
         }
-        val totalGoalsAfter = goalDao?.getAllGoalsSync()?.size ?: 0
 
-        val wasLocalRosterEmpty = KasReminderManager.getStudentRoster(context).isEmpty()
-        val restoredRoster = when (mode) {
-            RestoreMode.REPLACE_ALL -> payload.studentRoster
-            RestoreMode.MERGE_MISSING -> {
-                val existingRoster = KasReminderManager.getStudentRoster(context)
-                (existingRoster + payload.studentRoster).distinctBy { it.lowercase() }
-            }
-        }
-        KasReminderManager.saveStudentRoster(context, restoredRoster)
-
-        if (mode == RestoreMode.REPLACE_ALL || wasLocalRosterEmpty) {
-            KasReminderManager.saveSettings(context, payload.reminderSettings)
-        }
-
-        val totalAfter = dao.getAllTransactionsSync().size
-        return RestoreSummary(
-            restoredTransactionsCount = restoredTxCount,
-            skippedDuplicateCount = skippedCount,
-            totalLocalTransactionsAfter = totalAfter,
-            restoredRosterCount = restoredRoster.size,
-            backupTimestampMillis = payload.exportedAtMillis,
-            mode = mode,
-            restoredGoalsCount = restoredGoalsCount,
-            totalLocalGoalsAfter = totalGoalsAfter
-        )
+        return Triple(restoredTxCount, skippedCount, restoredGoalsCount)
     }
 
     suspend fun performBackupNow(
@@ -365,8 +661,19 @@ object DriveBackupManager {
         accessToken: String,
         driveApi: GoogleDriveApi = OkHttpGoogleDriveApi(),
         dao: TransactionDao = KasDatabase.getDatabase(context).transactionDao(),
-        goalDao: GoalDao? = KasDatabase.getDatabase(context).goalDao()
+        goalDao: GoalDao? = KasDatabase.getDatabase(context).goalDao(),
+        password: String? = null
     ): Result<DriveBackupMetadata> = withContext(Dispatchers.IO) {
+        val attemptAt = System.currentTimeMillis()
+        val initial = getSettings(context)
+        saveSettings(
+            context,
+            initial.copy(
+                driveLastAttemptAt = attemptAt,
+                localLastAttemptAt = attemptAt
+            )
+        )
+
         runCatching {
             val settings = getSettings(context)
             val resolvedEmail = settings.connectedEmail
@@ -379,23 +686,42 @@ object DriveBackupManager {
                 dao = dao,
                 goalDao = goalDao
             )
-            val jsonContent = BackupJsonCodec.encodePayload(payload)
+            val (zipBytes, manifest) = KasZipBackupEngine.createZipBackupBytes(
+                context = context,
+                payload = payload,
+                password = password?.takeIf { it.isNotBlank() }
+            )
+            KasZipBackupEngine.saveToLocalArchive(
+                context = context,
+                bytes = zipBytes,
+                isEncrypted = !password.isNullOrBlank(),
+                timestampMillis = attemptAt
+            )
 
-            val uploaded = driveApi.uploadBackupJson(
+            val fileName = OkHttpGoogleDriveApi.generateTimestampedZipName(attemptAt)
+            val uploaded = driveApi.uploadBackupZip(
                 accessToken = accessToken,
-                jsonContent = jsonContent,
-                existingFileId = settings.lastBackupFileId,
+                zipBytes = zipBytes,
+                fileName = fileName,
                 transactionCount = payload.transactions.size,
                 rosterCount = payload.studentRoster.size,
                 balance = payload.balance
             )
 
+            val successAt = System.currentTimeMillis()
             val updatedSettings = settings.copy(
                 connectedEmail = resolvedEmail,
-                lastBackupMillis = System.currentTimeMillis(),
-                lastBackupStatus = "Berhasil dicadangkan (${payload.transactions.size} transaksi)",
+                lastBackupMillis = successAt,
+                lastBackupStatus = "Berhasil dicadangkan (${payload.transactions.size} transaksi, ${manifest.photoCount} foto)",
                 lastBackupFileId = uploaded.fileId.ifBlank { settings.lastBackupFileId },
-                lastBackedUpTransactionCount = payload.transactions.size
+                lastBackedUpTransactionCount = payload.transactions.size,
+                localLastAttemptAt = attemptAt,
+                localLastSuccessAt = successAt,
+                localLastError = null,
+                driveLastAttemptAt = attemptAt,
+                driveLastSuccessAt = successAt,
+                driveLastError = null,
+                driveErrorType = BackupErrorType.NONE
             )
             saveSettings(context, updatedSettings)
 
@@ -405,7 +731,8 @@ object DriveBackupManager {
                 balance = uploaded.balance ?: payload.balance
             )
         }.onFailure { err ->
-            updateStatus(context, "Gagal backup: ${err.localizedMessage ?: "Kesalahan jaringan"}")
+            val (errType, friendlyMsg) = classifyDriveError(context, err)
+            recordDriveError(context, errType, friendlyMsg, attemptAt)
         }
     }
 
@@ -432,26 +759,62 @@ object DriveBackupManager {
         }
     }
 
+    suspend fun downloadBackupBytesFromDrive(
+        context: Context,
+        accessToken: String,
+        fileId: String? = null,
+        driveApi: GoogleDriveApi = OkHttpGoogleDriveApi()
+    ): Result<Pair<DriveBackupMetadata, ByteArray>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val remoteMeta = if (!fileId.isNullOrBlank()) {
+                driveApi.listBackupFiles(accessToken).find { it.fileId == fileId }
+                    ?: driveApi.findLatestBackupFile(accessToken)
+            } else {
+                driveApi.findLatestBackupFile(accessToken)
+            } ?: error("Belum ada file backup Kas Kelas di Google Drive akun ini.")
+
+            val bytes = driveApi.downloadBackupBytes(accessToken, remoteMeta.fileId)
+            remoteMeta to bytes
+        }
+    }
+
     suspend fun restoreFromDrive(
         context: Context,
         accessToken: String,
         mode: RestoreMode,
         driveApi: GoogleDriveApi = OkHttpGoogleDriveApi(),
         dao: TransactionDao = KasDatabase.getDatabase(context).transactionDao(),
-        goalDao: GoalDao? = KasDatabase.getDatabase(context).goalDao()
+        goalDao: GoalDao? = KasDatabase.getDatabase(context).goalDao(),
+        database: KasDatabase? = null,
+        password: String? = null
     ): Result<RestoreSummary> = withContext(Dispatchers.IO) {
         runCatching {
             val remoteMeta = driveApi.findLatestBackupFile(accessToken)
                 ?: error("Belum ada file backup Kas Kelas di Google Drive akun ini.")
 
-            val rawJson = driveApi.downloadBackupJson(accessToken, remoteMeta.fileId)
-            val payload = BackupJsonCodec.decodePayload(rawJson)
-            val summary = applyBackupPayload(
+            val bytes = driveApi.downloadBackupBytes(accessToken, remoteMeta.fileId)
+            val outcome = inspectBackupBytes(
                 context = context,
-                payload = payload,
-                mode = mode,
+                rawBytes = bytes,
+                sourceLabel = "Google Drive (${remoteMeta.fileName})",
+                password = password,
                 dao = dao,
                 goalDao = goalDao
+            )
+            val inspected = when (outcome) {
+                BackupInspectOutcome.NeedsPassword ->
+                    error("File backup Drive terenkripsi. Masukkan password terlebih dahulu.")
+                is BackupInspectOutcome.Invalid -> error(outcome.message)
+                is BackupInspectOutcome.Ready -> outcome.data
+            }
+
+            val summary = executeInspectedRestore(
+                context = context,
+                inspected = inspected,
+                mode = mode,
+                dao = dao,
+                goalDao = goalDao,
+                database = database
             )
 
             val settings = getSettings(context)
@@ -459,7 +822,7 @@ object DriveBackupManager {
                 context,
                 settings.copy(
                     connectedEmail = settings.connectedEmail
-                        ?: payload.accountEmail.takeIf { it.isNotBlank() },
+                        ?: inspected.payload.accountEmail.takeIf { it.isNotBlank() },
                     lastBackupFileId = remoteMeta.fileId,
                     lastRestoreMillis = System.currentTimeMillis(),
                     lastBackupStatus = "Berhasil dipulihkan (${summary.restoredTransactionsCount} transaksi)"
@@ -517,18 +880,6 @@ object DriveBackupManager {
             ExistingWorkPolicy.REPLACE,
             immediateRequest
         )
-    }
-
-    private fun txDeduplicationKey(tx: TransactionEntity): String {
-        return "${tx.type.uppercase()}|${tx.title.trim().lowercase()}|${tx.amount}|${tx.dateMillis / 1000L}|${tx.personName.trim().lowercase()}"
-    }
-
-    private fun goalDeduplicationKey(goal: GoalEntity): String {
-        return "${goal.title.trim().lowercase()}|${goal.targetAmount}|${goal.createdAtMillis / 1000L}|${goal.categoryLabel.trim().lowercase()}"
-    }
-
-    private fun goalContribDeduplicationKey(mappedGoalId: Long, c: GoalContributionEntity): String {
-        return "$mappedGoalId|${c.contributorName.trim().lowercase()}|${c.amount}|${c.isWithdrawal}|${c.dateMillis / 1000L}"
     }
 
     private suspend fun <T> Task<T>.awaitTask(): T = suspendCancellableCoroutine { cont ->
