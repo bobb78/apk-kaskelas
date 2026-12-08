@@ -95,6 +95,7 @@ import com.example.backup.DriveBackupManager
 import com.example.data.KasPdfExporter
 import com.example.data.KasRepository
 import com.example.data.ReceiptImageStorage
+import com.example.data.RepoActionResult
 import com.example.data.TransactionEntity
 import com.example.data.VisualRecapPosterGenerator
 import com.example.reminder.YearMonthKey
@@ -102,6 +103,7 @@ import com.example.ui.components.AddEditTransactionSheet
 import com.example.ui.components.DigitalSignatureDialog
 import com.example.ui.components.PdfExportScope
 import com.example.ui.components.QuickIuranSheet
+import com.example.ui.components.ReceiptPreviewDialog
 import com.example.ui.components.ShareReportSheet
 import com.example.ui.components.TransactionDetailDialog
 import kotlinx.coroutines.Dispatchers
@@ -126,6 +128,7 @@ fun KasHomeScreen(
     viewModel: KasViewModel,
     transactionViewModel: TransactionViewModel? = null,
     initialTab: Int = 0,
+    openAddFormTrigger: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -149,6 +152,7 @@ fun KasHomeScreen(
     val backupUiState by viewModel.backupUiState.collectAsStateWithLifecycle()
     val bookLockState by viewModel.bookLockState.collectAsStateWithLifecycle()
     val trashedTransactions by viewModel.trashedTransactions.collectAsStateWithLifecycle()
+    val reminderSettings by viewModel.reminderSettings.collectAsStateWithLifecycle()
     val historicalPayerNames = remember(allTransactions) {
         viewModel.getHistoricalPayerNames(allTransactions)
     }
@@ -248,11 +252,37 @@ fun KasHomeScreen(
     var selectedPdfScope by remember { mutableStateOf(PdfExportScope.ALL) }
     var selectedTransactionForDetail by remember { mutableStateOf<TransactionEntity?>(null) }
     var transactionToEdit by remember { mutableStateOf<TransactionEntity?>(null) }
+    var activeReceiptTx by remember { mutableStateOf<TransactionEntity?>(null) }
     var currentNavTab by remember { mutableIntStateOf(initialTab.coerceIn(0, 4)) } // 0: Beranda, 1: Riwayat, 2: Laporan, 3: Anggota, 4: Backup
+
+    val openReceiptForTx: (TransactionEntity) -> Unit = { tx ->
+        viewModel.issueOfficialReceipt(tx.id) { res ->
+            when (res) {
+                is RepoActionResult.Success -> {
+                    activeReceiptTx = res.data
+                }
+                is RepoActionResult.BlockedByLock -> {
+                    scope.launch { snackbarHostState.showSnackbar(res.message) }
+                }
+                is RepoActionResult.Error -> {
+                    scope.launch { snackbarHostState.showSnackbar(res.message) }
+                }
+            }
+        }
+    }
 
     LaunchedEffect(initialTab) {
         if (initialTab in 0..4) {
             currentNavTab = initialTab
+        }
+    }
+
+    LaunchedEffect(openAddFormTrigger) {
+        if (openAddFormTrigger > 0) {
+            activeSecondary = KasSecondaryScreen.NONE
+            currentNavTab = 0
+            transactionToEdit = null
+            showAddSheet = true
         }
     }
 
@@ -1013,7 +1043,10 @@ fun KasHomeScreen(
                             },
                             onTransactionClick = { selectedTransactionForDetail = it },
                             trashedCount = trashedTransactions.size,
-                            onOpenTrashClick = { activeSecondary = KasSecondaryScreen.TRASH }
+                            onOpenTrashClick = { activeSecondary = KasSecondaryScreen.TRASH },
+                            onShowMessage = { msg ->
+                                scope.launch { snackbarHostState.showSnackbar(msg) }
+                            }
                         )
                     }
 
@@ -1029,6 +1062,9 @@ fun KasHomeScreen(
                             onOpenAuditLogClick = { activeSecondary = KasSecondaryScreen.AUDIT_LOG },
                             onOpenOpnameClick = { activeSecondary = KasSecondaryScreen.OPNAME },
                             onOpenBookCloseClick = { activeSecondary = KasSecondaryScreen.BOOK_CLOSE },
+                            onShowMessage = { msg ->
+                                scope.launch { snackbarHostState.showSnackbar(msg) }
+                            },
                             modifier = Modifier.widthIn(max = 680.dp)
                         )
                     }
@@ -1044,6 +1080,9 @@ fun KasHomeScreen(
                             },
                             onShareReminderText = { text ->
                                 launchExternalShare("Kirim Pengingat Iuran Kas", text)
+                            },
+                            onOpenReceipt = { tx ->
+                                openReceiptForTx(tx)
                             },
                             modifier = Modifier.widthIn(max = 680.dp)
                         )
@@ -1258,22 +1297,34 @@ fun KasHomeScreen(
     if (showSignatureDialog) {
         DigitalSignatureDialog(
             initialSignatures = pdfSignatures,
+            initialClassName = reminderSettings.classNameLabel,
+            onSaveClassName = { classLabel ->
+                viewModel.updatePdfSignatures(pdfSignatures, classLabel)
+            },
             onDismiss = { showSignatureDialog = false },
             onSaveSignatures = { updatedSigs ->
                 viewModel.updatePdfSignatures(updatedSigs)
                 showSignatureDialog = false
                 scope.launch {
-                    snackbarHostState.showSnackbar("Tanda tangan digital siap disertakan di PDF!")
+                    snackbarHostState.showSnackbar("Tanda tangan digital siap disertakan di PDF & Kwitansi!")
                 }
             }
         )
     }
 
-    // Transaction Detail Dialog with Soft Delete & Undo Snackbar
+    // Transaction Detail Dialog with Soft Delete & Undo Snackbar + Kwitansi
     if (selectedTransactionForDetail != null) {
         TransactionDetailDialog(
             transaction = selectedTransactionForDetail!!,
             onDismiss = { selectedTransactionForDetail = null },
+            onOpenReceipt = if (selectedTransactionForDetail!!.isIncome) {
+                { tx ->
+                    selectedTransactionForDetail = null
+                    openReceiptForTx(tx)
+                }
+            } else {
+                null
+            },
             onEdit = {
                 transactionToEdit = selectedTransactionForDetail
                 selectedTransactionForDetail = null
@@ -1313,6 +1364,19 @@ fun KasHomeScreen(
                         ?: viewModel.deleteTransaction(toDelete, onResult = onDeleteDone)
                 }
                 selectedTransactionForDetail = null
+            }
+        )
+    }
+
+    // Official Receipt PNG / PDF A5 Preview Dialog
+    activeReceiptTx?.let { receiptTx ->
+        ReceiptPreviewDialog(
+            transaction = receiptTx,
+            classNameLabel = reminderSettings.classNameLabel,
+            signatures = pdfSignatures,
+            onDismiss = { activeReceiptTx = null },
+            onShowMessage = { msg ->
+                scope.launch { snackbarHostState.showSnackbar(msg) }
             }
         )
     }

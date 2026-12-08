@@ -2,7 +2,9 @@ package com.example.data
 
 import android.content.Context
 import androidx.room.withTransaction
+import com.example.reminder.GuardianPhoneHelper
 import com.example.reminder.YearMonthKey
+import com.example.widget.KasWidgetUpdater
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import org.json.JSONObject
@@ -29,7 +31,9 @@ class KasRepository(
     private val bookLockDao: BookLockDao? = null,
     private val matrixConfigDao: MatrixConfigDao? = null,
     private val database: KasDatabase? = null,
-    private val appContext: Context? = null
+    private val appContext: Context? = null,
+    private val receiptSequenceDao: ReceiptSequenceDao? = null,
+    private val memberContactDao: MemberContactDao? = null
 ) {
 
     val allTransactions: Flow<List<TransactionEntity>> = transactionDao.getAllTransactions()
@@ -47,6 +51,8 @@ class KasRepository(
         matrixConfigDao?.observeExemptions() ?: flowOf(emptyList())
     val memberOverrides: Flow<List<MemberDuesOverrideEntity>> =
         matrixConfigDao?.observeOverrides() ?: flowOf(emptyList())
+    val allMemberContacts: Flow<List<MemberContactEntity>> =
+        memberContactDao?.observeAllContacts() ?: flowOf(emptyList())
 
     private suspend fun <T> runAtomic(block: suspend () -> T): T {
         val db = database
@@ -149,6 +155,7 @@ class KasRepository(
             )
             id
         }
+        KasWidgetUpdater.requestUpdateAll(appContext)
         return RepoActionResult.Success(insertedId)
     }
 
@@ -177,6 +184,7 @@ class KasRepository(
             }
             auditLogDao?.insertLogs(logs)
         }
+        KasWidgetUpdater.requestUpdateAll(appContext)
         return RepoActionResult.Success(normalizedList.size)
     }
 
@@ -190,7 +198,8 @@ class KasRepository(
 
         val normalized = normalizeTx(transaction).copy(
             uuid = before.uuid.ifBlank { transaction.uuid.ifBlank { UUID.randomUUID().toString() } },
-            deletedAt = before.deletedAt
+            deletedAt = before.deletedAt,
+            receiptNumber = before.receiptNumber.ifBlank { transaction.receiptNumber }
         )
         runAtomic {
             transactionDao.updateTransaction(normalized)
@@ -206,6 +215,7 @@ class KasRepository(
         if (before.receiptUri.isNotBlank() && before.receiptUri != normalized.receiptUri) {
             deleteReceiptFileIfUnused(before.receiptUri, normalized.id)
         }
+        KasWidgetUpdater.requestUpdateAll(appContext)
         return RepoActionResult.Success(Unit)
     }
 
@@ -227,6 +237,7 @@ class KasRepository(
                 afterJson = AuditSnapshotCodec.txToJson(trashed)
             )
         }
+        KasWidgetUpdater.requestUpdateAll(appContext)
         return RepoActionResult.Success(trashed)
     }
 
@@ -255,6 +266,7 @@ class KasRepository(
                 afterJson = AuditSnapshotCodec.txToJson(restored)
             )
         }
+        KasWidgetUpdater.requestUpdateAll(appContext)
         return RepoActionResult.Success(restored)
     }
 
@@ -278,6 +290,7 @@ class KasRepository(
             )
         }
         deleteReceiptFileIfUnused(existing.receiptUri, existing.id)
+        KasWidgetUpdater.requestUpdateAll(appContext)
         return RepoActionResult.Success(Unit)
     }
 
@@ -652,6 +665,7 @@ class KasRepository(
                 )
             }
         }
+        KasWidgetUpdater.requestUpdateAll(appContext)
         return RepoActionResult.Success(isNowHoliday)
     }
 
@@ -725,6 +739,7 @@ class KasRepository(
                 }.toString()
             )
         }
+        KasWidgetUpdater.requestUpdateAll(appContext)
         return RepoActionResult.Success(Unit)
     }
 
@@ -789,6 +804,117 @@ class KasRepository(
         return RepoActionResult.Success(Unit)
     }
 
+    // --- Official Receipt Numbering (KK/YYYY/0001) & Member Guardian Contacts ---
+
+    suspend fun issueReceiptNumberSafely(txId: Long): RepoActionResult<TransactionEntity> {
+        val current = transactionDao.getTransactionById(txId)
+            ?: return RepoActionResult.Error("Transaksi tidak ditemukan atau sudah dihapus.")
+        if (!current.isIncome) {
+            return RepoActionResult.Error("Kwitansi hanya diterbitkan untuk transaksi pemasukan.")
+        }
+        if (current.receiptNumber.isNotBlank()) {
+            return RepoActionResult.Success(current)
+        }
+
+        val updated = runAtomic {
+            val latest = transactionDao.getTransactionById(txId) ?: current
+            if (latest.receiptNumber.isNotBlank()) {
+                return@runAtomic latest
+            }
+            val cal = Calendar.getInstance().apply { timeInMillis = latest.dateMillis }
+            val year = cal.get(Calendar.YEAR)
+            val prefix = "KK/$year/"
+            val seqFromTable = receiptSequenceDao?.getSequenceForYear(year)?.lastNumber ?: 0
+            val maxFromTx = transactionDao.getReceiptNumbersForYearPrefix(prefix)
+                .mapNotNull { it.removePrefix(prefix).toIntOrNull() }
+                .maxOrNull() ?: 0
+            val nextNumber = maxOf(seqFromTable, maxFromTx) + 1
+            val formattedNumber = String.format(Locale.US, "KK/%04d/%04d", year, nextNumber)
+            receiptSequenceDao?.upsertSequence(ReceiptSequenceEntity(year = year, lastNumber = nextNumber))
+            transactionDao.updateReceiptNumber(txId, formattedNumber)
+            latest.copy(receiptNumber = formattedNumber)
+        }
+        return RepoActionResult.Success(updated)
+    }
+
+    suspend fun upsertMemberContactSafely(
+        studentName: String,
+        rawWaInput: String
+    ): RepoActionResult<MemberContactEntity> {
+        val cleanName = studentName.trim()
+        if (cleanName.isBlank()) {
+            return RepoActionResult.Error("Nama anggota tidak valid.")
+        }
+        val dao = memberContactDao ?: return RepoActionResult.Error("DAO kontak wali tidak tersedia.")
+        val validationError = GuardianPhoneHelper.validateWaInput(rawWaInput)
+        if (validationError != null) {
+            return RepoActionResult.Error(validationError)
+        }
+        val normalizedNumber = if (rawWaInput.trim().isBlank()) {
+            ""
+        } else {
+            GuardianPhoneHelper.normalizeWaNumber(rawWaInput)
+                ?: return RepoActionResult.Error("Nomor WA wali tidak valid.")
+        }
+        val key = normalizeStudentKey(cleanName)
+        val now = System.currentTimeMillis()
+        val existing = dao.getContactByKey(key)
+        val entity = MemberContactEntity(
+            studentKey = key,
+            studentName = cleanName,
+            guardianWaNumber = normalizedNumber,
+            lastBilledDayKey = existing?.lastBilledDayKey.orEmpty(),
+            updatedAtMillis = now,
+            uuid = existing?.uuid?.ifBlank { UUID.randomUUID().toString() } ?: UUID.randomUUID().toString()
+        )
+        runAtomic {
+            dao.upsertContact(entity)
+            appendAuditLog(
+                entityType = "ANGGOTA",
+                entityUuid = entity.uuid,
+                action = if (existing == null) AuditAction.BUAT else AuditAction.UBAH,
+                summary = if (entity.guardianWaNumber.isBlank()) {
+                    "Hapus nomor WA wali: $cleanName"
+                } else {
+                    "Simpan nomor WA wali: $cleanName"
+                }
+            )
+        }
+        return RepoActionResult.Success(
+            entity,
+            if (entity.guardianWaNumber.isBlank()) "Nomor WA wali dihapus." else "Nomor WA wali disimpan."
+        )
+    }
+
+    suspend fun markMemberBilledTodaySafely(
+        studentName: String,
+        dayKey: String = GuardianPhoneHelper.todayDayKey()
+    ): RepoActionResult<Unit> {
+        val cleanName = studentName.trim()
+        if (cleanName.isBlank()) return RepoActionResult.Success(Unit)
+        val dao = memberContactDao ?: return RepoActionResult.Success(Unit)
+        val key = normalizeStudentKey(cleanName)
+        val now = System.currentTimeMillis()
+        val existing = dao.getContactByKey(key)
+        runAtomic {
+            if (existing != null) {
+                dao.updateBilledDay(key, dayKey, now)
+            } else {
+                dao.upsertContact(
+                    MemberContactEntity(
+                        studentKey = key,
+                        studentName = cleanName,
+                        guardianWaNumber = "",
+                        lastBilledDayKey = dayKey,
+                        updatedAtMillis = now,
+                        uuid = UUID.randomUUID().toString()
+                    )
+                )
+            }
+        }
+        return RepoActionResult.Success(Unit)
+    }
+
     suspend fun recordConfigOrRosterAudit(
         entityType: String,
         entityUuid: String,
@@ -813,7 +939,9 @@ class KasRepository(
                 bookLockDao = db.bookLockDao(),
                 matrixConfigDao = db.matrixConfigDao(),
                 database = db,
-                appContext = context.applicationContext
+                appContext = context.applicationContext,
+                receiptSequenceDao = db.receiptSequenceDao(),
+                memberContactDao = db.memberContactDao()
             )
         }
 

@@ -12,13 +12,17 @@ import com.example.data.GoalPresetCategory
 import com.example.data.KasCategory
 import com.example.data.MatrixExemptionEntity
 import com.example.data.MatrixHolidayEntity
+import com.example.data.MemberContactEntity
 import com.example.data.MemberDuesOverrideEntity
+import com.example.data.ReceiptSequenceEntity
 import com.example.data.TransactionEntity
 import com.example.data.TransactionType
+import com.example.reminder.GuardianPhoneHelper
 import com.example.reminder.ReminderSettings
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
+import java.util.Calendar
 import java.util.UUID
 
 @Keep
@@ -53,7 +57,9 @@ data class KasBackupPayload(
     val bookLock: BookLockEntity? = null,
     val matrixHolidays: List<MatrixHolidayEntity> = emptyList(),
     val matrixExemptions: List<MatrixExemptionEntity> = emptyList(),
-    val memberOverrides: List<MemberDuesOverrideEntity> = emptyList()
+    val memberOverrides: List<MemberDuesOverrideEntity> = emptyList(),
+    val receiptSequences: List<ReceiptSequenceEntity> = emptyList(),
+    val memberContacts: List<MemberContactEntity> = emptyList()
 ) {
     val activeTransactions: List<TransactionEntity>
         get() = transactions.filter { !it.isDeleted }
@@ -68,8 +74,8 @@ data class KasBackupPayload(
         get() = totalIncome - totalExpense
 
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 3
-        const val CURRENT_DB_SCHEMA_VERSION = 4
+        const val CURRENT_SCHEMA_VERSION = 4
+        const val CURRENT_DB_SCHEMA_VERSION = 5
     }
 }
 
@@ -77,8 +83,8 @@ data class KasBackupPayload(
 data class BackupManifest(
     val format: String = "KasKelasBackupZip",
     val formatVersion: Int = 1,
-    val appVersion: String = "2.3.0",
-    val appVersionCode: Int = 5,
+    val appVersion: String = "2.4.0",
+    val appVersionCode: Int = 6,
     val schemaVersion: Int = KasBackupPayload.CURRENT_SCHEMA_VERSION,
     val dbSchemaVersion: Int = KasBackupPayload.CURRENT_DB_SCHEMA_VERSION,
     val createdAtMillis: Long = System.currentTimeMillis(),
@@ -252,6 +258,9 @@ object BackupJsonCodec {
                     put("personName", tx.personName)
                     put("notes", tx.notes)
                     put("receiptUri", tx.receiptUri)
+                    if (tx.receiptNumber.isNotBlank()) {
+                        put("receiptNumber", tx.receiptNumber)
+                    }
                     if (tx.deletedAt != null) {
                         put("deletedAt", tx.deletedAt)
                     }
@@ -277,6 +286,14 @@ object BackupJsonCodec {
                 put("monthlyTargetAmount", payload.reminderSettings.monthlyTargetAmount)
                 put("customNote", payload.reminderSettings.customNote)
                 put("showWeek5", payload.reminderSettings.showWeek5)
+                val daysArr = JSONArray()
+                payload.reminderSettings.scheduledDaysOfWeek.forEach { daysArr.put(it) }
+                put("scheduledDaysOfWeek", daysArr)
+                put("backupReminderEnabled", payload.reminderSettings.backupReminderEnabled)
+                put("personalWaTemplate", payload.reminderSettings.personalWaTemplate)
+                put("classNameLabel", payload.reminderSettings.classNameLabel)
+                put("treasurerNameLabel", payload.reminderSettings.treasurerNameLabel)
+                put("presidentNameLabel", payload.reminderSettings.presidentNameLabel)
             })
 
             val goalUuidById = payload.goals.associate { it.id to it.uuid }
@@ -410,6 +427,29 @@ object BackupJsonCodec {
                 })
             }
             put("memberOverrides", overrideArray)
+
+            // v2.4.0 receipt sequences and guardian WA contacts
+            val seqArray = JSONArray()
+            payload.receiptSequences.forEach { seq ->
+                seqArray.put(JSONObject().apply {
+                    put("year", seq.year)
+                    put("lastNumber", seq.lastNumber)
+                })
+            }
+            put("receiptSequences", seqArray)
+
+            val contactArray = JSONArray()
+            payload.memberContacts.forEach { c ->
+                contactArray.put(JSONObject().apply {
+                    put("uuid", c.uuid)
+                    put("studentKey", c.studentKey)
+                    put("studentName", c.studentName)
+                    put("guardianWaNumber", c.guardianWaNumber)
+                    put("lastBilledDayKey", c.lastBilledDayKey)
+                    put("updatedAtMillis", c.updatedAtMillis)
+                })
+            }
+            put("memberContacts", contactArray)
         }
         return root.toString(2)
     }
@@ -469,7 +509,8 @@ object BackupJsonCodec {
                     notes = obj.optString("notes", ""),
                     receiptUri = obj.optString("receiptUri", ""),
                     uuid = uuid,
-                    deletedAt = deletedAt
+                    deletedAt = deletedAt,
+                    receiptNumber = obj.optString("receiptNumber", "").trim()
                 )
             )
         }
@@ -483,16 +524,38 @@ object BackupJsonCodec {
 
         val reminderObj = root.optJSONObject("reminderSettings")
         val reminderSettings = if (reminderObj != null) {
+            val daysArray = reminderObj.optJSONArray("scheduledDaysOfWeek")
+            val parsedDays = mutableListOf<Int>()
+            if (daysArray != null) {
+                for (i in 0 until daysArray.length()) {
+                    val d = daysArray.optInt(i, -1)
+                    if (d in Calendar.SUNDAY..Calendar.SATURDAY) parsedDays.add(d)
+                }
+            }
             ReminderSettings(
                 enabled = reminderObj.optBoolean("enabled", false),
                 dayOfMonth = reminderObj.optInt("dayOfMonth", 1).coerceIn(1, 28),
-                hour = reminderObj.optInt("hour", 8).coerceIn(0, 23),
+                hour = reminderObj.optInt("hour", 14).coerceIn(0, 23),
                 minute = reminderObj.optInt("minute", 0).coerceIn(0, 59),
                 monthlyTargetAmount = reminderObj.optLong("monthlyTargetAmount", 10_000L).coerceAtLeast(1000L),
                 customNote = reminderObj.optString("customNote", "")
                     .takeIf { it.isNotBlank() }
                     ?: "Mohon segera melunasi iuran kas kelas bulan ini.",
-                showWeek5 = reminderObj.optBoolean("showWeek5", false)
+                showWeek5 = reminderObj.optBoolean("showWeek5", false),
+                scheduledDaysOfWeek = parsedDays.distinct().ifEmpty { listOf(Calendar.FRIDAY) },
+                backupReminderEnabled = reminderObj.optBoolean("backupReminderEnabled", true),
+                personalWaTemplate = reminderObj.optString("personalWaTemplate", "")
+                    .takeIf { it.isNotBlank() }
+                    ?: GuardianPhoneHelper.DEFAULT_PERSONAL_WA_TEMPLATE,
+                classNameLabel = reminderObj.optString("classNameLabel", "")
+                    .takeIf { it.isNotBlank() }
+                    ?: "Kas Kelas",
+                treasurerNameLabel = reminderObj.optString("treasurerNameLabel", "")
+                    .takeIf { it.isNotBlank() }
+                    ?: "Bendahara Kelas",
+                presidentNameLabel = reminderObj.optString("presidentNameLabel", "")
+                    .takeIf { it.isNotBlank() }
+                    ?: "Ketua Kelas"
             )
         } else {
             ReminderSettings()
@@ -677,6 +740,37 @@ object BackupJsonCodec {
             )
         }
 
+        val seqList = mutableListOf<ReceiptSequenceEntity>()
+        val seqArray = root.optJSONArray("receiptSequences") ?: JSONArray()
+        for (i in 0 until seqArray.length()) {
+            val obj = seqArray.optJSONObject(i) ?: continue
+            val y = obj.optInt("year", 0)
+            val last = obj.optInt("lastNumber", 0)
+            if (y in 2000..2100 && last >= 0) {
+                seqList.add(ReceiptSequenceEntity(year = y, lastNumber = last))
+            }
+        }
+
+        val contactList = mutableListOf<MemberContactEntity>()
+        val contactArray = root.optJSONArray("memberContacts") ?: JSONArray()
+        for (i in 0 until contactArray.length()) {
+            val obj = contactArray.optJSONObject(i) ?: continue
+            val sKey = obj.optString("studentKey", "").trim().lowercase()
+            val sName = obj.optString("studentName", "").trim()
+            val resolvedKey = sKey.ifBlank { sName.lowercase() }
+            if (resolvedKey.isBlank()) continue
+            contactList.add(
+                MemberContactEntity(
+                    studentKey = resolvedKey,
+                    studentName = sName.ifBlank { resolvedKey },
+                    guardianWaNumber = GuardianPhoneHelper.normalizeWaNumber(obj.optString("guardianWaNumber", "")) ?: "",
+                    lastBilledDayKey = obj.optString("lastBilledDayKey", "").trim(),
+                    updatedAtMillis = obj.optLong("updatedAtMillis", exportedAtMillis),
+                    uuid = obj.optString("uuid", "").trim().ifBlank { UUID.randomUUID().toString() }
+                )
+            )
+        }
+
         return KasBackupPayload(
             schemaVersion = schemaVersion,
             exportedAtMillis = exportedAtMillis,
@@ -695,7 +789,9 @@ object BackupJsonCodec {
             bookLock = bookLock,
             matrixHolidays = holidayList,
             matrixExemptions = exemptionList,
-            memberOverrides = overrideList
+            memberOverrides = overrideList,
+            receiptSequences = seqList,
+            memberContacts = contactList
         )
     }
 

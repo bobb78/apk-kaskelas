@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">Kas Kelas</string>
+    <string name="widget_2x1_description">Saldo kas saat ini &amp; tombol cepat catat kas</string>
+    <string name="widget_4x2_description">Ringkasan saldo, pemasukan, pengeluaran bulan ini &amp; siswa belum bayar</string>
 </resources>

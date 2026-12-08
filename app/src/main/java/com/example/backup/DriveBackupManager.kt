@@ -25,10 +25,15 @@ import com.example.data.DatabaseSafetyManager
 import com.example.data.GoalDao
 import com.example.data.KasDatabase
 import com.example.data.MatrixConfigDao
+import com.example.data.MemberContactDao
 import com.example.data.ReceiptImageStorage
+import com.example.data.ReceiptSequenceDao
+import com.example.data.ReceiptSequenceEntity
 import com.example.data.TransactionDao
 import com.example.data.TransactionEntity
 import com.example.reminder.KasReminderManager
+import com.example.reminder.KasReminderScheduler
+import com.example.widget.KasWidgetUpdater
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.Scope
@@ -270,7 +275,9 @@ object DriveBackupManager {
         auditLogDao: AuditLogDao? = database?.auditLogDao(),
         cashOpnameDao: CashOpnameDao? = database?.cashOpnameDao(),
         bookLockDao: BookLockDao? = database?.bookLockDao(),
-        matrixConfigDao: MatrixConfigDao? = database?.matrixConfigDao()
+        matrixConfigDao: MatrixConfigDao? = database?.matrixConfigDao(),
+        receiptSequenceDao: ReceiptSequenceDao? = database?.receiptSequenceDao(),
+        memberContactDao: MemberContactDao? = database?.memberContactDao()
     ): KasBackupPayload = withContext(Dispatchers.IO) {
         val defaultDb = if (database == null && auditLogDao == null && cashOpnameDao == null && bookLockDao == null && matrixConfigDao == null) {
             KasDatabase.getInstanceOrNull()
@@ -281,6 +288,8 @@ object DriveBackupManager {
         val effOpnameDao = cashOpnameDao ?: defaultDb?.cashOpnameDao()
         val effLockDao = bookLockDao ?: defaultDb?.bookLockDao()
         val effMatrixDao = matrixConfigDao ?: defaultDb?.matrixConfigDao()
+        val effSeqDao = receiptSequenceDao ?: defaultDb?.receiptSequenceDao()
+        val effContactDao = memberContactDao ?: defaultDb?.memberContactDao()
 
         val transactions = dao.getAllTransactionsIncludingDeletedSync()
         val goals = goalDao?.getAllGoalsSync().orEmpty()
@@ -291,6 +300,8 @@ object DriveBackupManager {
         val matrixHolidays = effMatrixDao?.getHolidaysSync().orEmpty()
         val matrixExemptions = effMatrixDao?.getExemptionsSync().orEmpty()
         val memberOverrides = effMatrixDao?.getOverridesSync().orEmpty()
+        val receiptSequences = effSeqDao?.getAllSequencesSync().orEmpty()
+        val memberContacts = effContactDao?.getAllContactsSync().orEmpty()
         val roster = KasReminderManager.getStudentRoster(context)
         val reminderSettings = KasReminderManager.getSettings(context)
         val isDarkTheme = context.getSharedPreferences("kas_theme_prefs", Context.MODE_PRIVATE)
@@ -310,7 +321,9 @@ object DriveBackupManager {
             bookLock = bookLock,
             matrixHolidays = matrixHolidays,
             matrixExemptions = matrixExemptions,
-            memberOverrides = memberOverrides
+            memberOverrides = memberOverrides,
+            receiptSequences = receiptSequences,
+            memberContacts = memberContacts
         )
     }
 
@@ -478,6 +491,8 @@ object DriveBackupManager {
                     cashOpnameDao = resolvedDb?.cashOpnameDao(),
                     bookLockDao = resolvedDb?.bookLockDao(),
                     matrixConfigDao = resolvedDb?.matrixConfigDao(),
+                    receiptSequenceDao = resolvedDb?.receiptSequenceDao(),
+                    memberContactDao = resolvedDb?.memberContactDao(),
                     sourceLabel = inspected.sourceLabel,
                     resolvedPhotoPathByTxUuid = resolvedPhotoPathByTxUuid
                 )
@@ -517,6 +532,8 @@ object DriveBackupManager {
             if (mode == RestoreMode.REPLACE_ALL || wasLocalRosterEmpty) {
                 KasReminderManager.saveSettings(context, inspected.payload.reminderSettings)
             }
+            KasReminderScheduler.rescheduleAll(context)
+            KasWidgetUpdater.requestUpdateAll(context)
 
             val totalAfter = dao.getAllTransactionsSync().size
             RestoreSummary(
@@ -544,6 +561,8 @@ object DriveBackupManager {
         cashOpnameDao: CashOpnameDao? = null,
         bookLockDao: BookLockDao? = null,
         matrixConfigDao: MatrixConfigDao? = null,
+        receiptSequenceDao: ReceiptSequenceDao? = null,
+        memberContactDao: MemberContactDao? = null,
         sourceLabel: String = "Backup",
         resolvedPhotoPathByTxUuid: Map<String, String>
     ): Triple<Int, Int, Int> {
@@ -774,6 +793,65 @@ object DriveBackupManager {
                     val newOverrides = payload.memberOverrides.filter { BackupJsonCodec.overrideDedupeKey(it) !in existingOvKeys }
                         .map { it.copy(id = 0L, uuid = it.uuid.ifBlank { UUID.randomUUID().toString() }) }
                     if (newOverrides.isNotEmpty()) matrixConfigDao.insertOverrides(newOverrides)
+                }
+            }
+        }
+
+        // Restore v2.4.0 receipt sequences and guardian WhatsApp contacts
+        if (receiptSequenceDao != null) {
+            when (mode) {
+                RestoreMode.REPLACE_ALL -> {
+                    receiptSequenceDao.deleteAllSequences()
+                    if (payload.receiptSequences.isNotEmpty()) {
+                        receiptSequenceDao.insertSequences(payload.receiptSequences)
+                    }
+                }
+                RestoreMode.MERGE_MISSING -> {
+                    val existing = receiptSequenceDao.getAllSequencesSync().associateBy { it.year }
+                    val merged = payload.receiptSequences.map { incoming ->
+                        val localMax = existing[incoming.year]?.lastNumber ?: 0
+                        ReceiptSequenceEntity(
+                            year = incoming.year,
+                            lastNumber = maxOf(localMax, incoming.lastNumber)
+                        )
+                    }
+                    if (merged.isNotEmpty()) {
+                        receiptSequenceDao.insertSequences(merged)
+                    }
+                }
+            }
+        }
+
+        if (memberContactDao != null) {
+            when (mode) {
+                RestoreMode.REPLACE_ALL -> {
+                    memberContactDao.deleteAllContacts()
+                    if (payload.memberContacts.isNotEmpty()) {
+                        memberContactDao.upsertContacts(
+                            payload.memberContacts.map {
+                                it.copy(uuid = it.uuid.ifBlank { UUID.randomUUID().toString() })
+                            }
+                        )
+                    }
+                }
+                RestoreMode.MERGE_MISSING -> {
+                    val existingMap = memberContactDao.getAllContactsSync().associateBy { it.studentKey }
+                    val toUpsert = payload.memberContacts.mapNotNull { incoming ->
+                        val current = existingMap[incoming.studentKey]
+                        when {
+                            current == null -> incoming.copy(uuid = incoming.uuid.ifBlank { UUID.randomUUID().toString() })
+                            current.guardianWaNumber.isBlank() && incoming.guardianWaNumber.isNotBlank() -> {
+                                current.copy(
+                                    guardianWaNumber = incoming.guardianWaNumber,
+                                    updatedAtMillis = maxOf(current.updatedAtMillis, incoming.updatedAtMillis)
+                                )
+                            }
+                            else -> null
+                        }
+                    }
+                    if (toUpsert.isNotEmpty()) {
+                        memberContactDao.upsertContacts(toUpsert)
+                    }
                 }
             }
         }

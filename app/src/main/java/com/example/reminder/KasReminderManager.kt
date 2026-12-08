@@ -13,11 +13,19 @@ import java.util.Locale
 data class ReminderSettings(
     val enabled: Boolean = false,
     val dayOfMonth: Int = 1,
-    val hour: Int = 8,
+    val hour: Int = 14,
     val minute: Int = 0,
     val monthlyTargetAmount: Long = 10_000L,
     val customNote: String = "Mohon segera melunasi iuran kas kelas bulan ini.",
-    val showWeek5: Boolean = false
+    val showWeek5: Boolean = false,
+    val scheduledDaysOfWeek: List<Int> = listOf(Calendar.FRIDAY), // Calendar.SUNDAY(1)..Calendar.SATURDAY(7)
+    val backupReminderEnabled: Boolean = true,
+    val lastBackupReminderDayKey: String = "",
+    val oemTipShown: Boolean = false,
+    val personalWaTemplate: String = GuardianPhoneHelper.DEFAULT_PERSONAL_WA_TEMPLATE,
+    val classNameLabel: String = "Kas Kelas",
+    val treasurerNameLabel: String = "Bendahara Kelas",
+    val presidentNameLabel: String = "Ketua Kelas"
 )
 
 @Keep
@@ -41,6 +49,14 @@ object KasReminderManager {
     private const val KEY_TARGET_AMOUNT = "reminder_target_amount"
     private const val KEY_CUSTOM_NOTE = "reminder_custom_note"
     private const val KEY_SHOW_WEEK_5 = "reminder_show_week_5"
+    private const val KEY_SCHEDULED_DAYS = "reminder_scheduled_days"
+    private const val KEY_BACKUP_REMINDER_ENABLED = "backup_reminder_enabled"
+    private const val KEY_LAST_BACKUP_REMINDER_DAY = "last_backup_reminder_day"
+    private const val KEY_OEM_TIP_SHOWN = "oem_battery_tip_shown"
+    private const val KEY_PERSONAL_WA_TEMPLATE = "personal_wa_template"
+    private const val KEY_CLASS_NAME_LABEL = "class_name_label"
+    private const val KEY_TREASURER_NAME_LABEL = "treasurer_name_label"
+    private const val KEY_PRESIDENT_NAME_LABEL = "president_name_label"
 
     private val idLocale: Locale = Locale.forLanguageTag("id-ID")
 
@@ -309,20 +325,48 @@ object KasReminderManager {
 
     fun getSettings(context: Context): ReminderSettings {
         val prefs = context.getSharedPreferences(REMINDER_PREFS, Context.MODE_PRIVATE)
+        val rawDays = prefs.getString(KEY_SCHEDULED_DAYS, null)
+        val parsedDays = rawDays
+            ?.split(",")
+            ?.mapNotNull { it.trim().toIntOrNull() }
+            ?.filter { it in Calendar.SUNDAY..Calendar.SATURDAY }
+            ?.distinct()
+            ?.takeIf { it.isNotEmpty() }
+            ?: listOf(Calendar.FRIDAY)
         return ReminderSettings(
             enabled = prefs.getBoolean(KEY_ENABLED, false),
             dayOfMonth = prefs.getInt(KEY_DAY, 1).coerceIn(1, 28),
-            hour = prefs.getInt(KEY_HOUR, 8).coerceIn(0, 23),
+            hour = prefs.getInt(KEY_HOUR, 14).coerceIn(0, 23),
             minute = prefs.getInt(KEY_MINUTE, 0).coerceIn(0, 59),
             monthlyTargetAmount = prefs.getLong(KEY_TARGET_AMOUNT, 10_000L).coerceAtLeast(1000L),
             customNote = prefs.getString(KEY_CUSTOM_NOTE, null)
                 ?.takeIf { it.isNotBlank() }
                 ?: "Mohon segera melunasi iuran kas kelas bulan ini.",
-            showWeek5 = prefs.getBoolean(KEY_SHOW_WEEK_5, false)
+            showWeek5 = prefs.getBoolean(KEY_SHOW_WEEK_5, false),
+            scheduledDaysOfWeek = parsedDays,
+            backupReminderEnabled = prefs.getBoolean(KEY_BACKUP_REMINDER_ENABLED, true),
+            lastBackupReminderDayKey = prefs.getString(KEY_LAST_BACKUP_REMINDER_DAY, "") ?: "",
+            oemTipShown = prefs.getBoolean(KEY_OEM_TIP_SHOWN, false),
+            personalWaTemplate = prefs.getString(KEY_PERSONAL_WA_TEMPLATE, null)
+                ?.takeIf { it.isNotBlank() }
+                ?: GuardianPhoneHelper.DEFAULT_PERSONAL_WA_TEMPLATE,
+            classNameLabel = prefs.getString(KEY_CLASS_NAME_LABEL, null)
+                ?.takeIf { it.isNotBlank() }
+                ?: "Kas Kelas",
+            treasurerNameLabel = prefs.getString(KEY_TREASURER_NAME_LABEL, null)
+                ?.takeIf { it.isNotBlank() }
+                ?: "Bendahara Kelas",
+            presidentNameLabel = prefs.getString(KEY_PRESIDENT_NAME_LABEL, null)
+                ?.takeIf { it.isNotBlank() }
+                ?: "Ketua Kelas"
         )
     }
 
     fun saveSettings(context: Context, settings: ReminderSettings) {
+        val cleanDays = settings.scheduledDaysOfWeek
+            .filter { it in Calendar.SUNDAY..Calendar.SATURDAY }
+            .distinct()
+            .ifEmpty { listOf(Calendar.FRIDAY) }
         context.getSharedPreferences(REMINDER_PREFS, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_ENABLED, settings.enabled)
@@ -332,6 +376,31 @@ object KasReminderManager {
             .putLong(KEY_TARGET_AMOUNT, settings.monthlyTargetAmount.coerceAtLeast(1000L))
             .putString(KEY_CUSTOM_NOTE, settings.customNote.trim())
             .putBoolean(KEY_SHOW_WEEK_5, settings.showWeek5)
+            .putString(KEY_SCHEDULED_DAYS, cleanDays.joinToString(","))
+            .putBoolean(KEY_BACKUP_REMINDER_ENABLED, settings.backupReminderEnabled)
+            .putString(KEY_LAST_BACKUP_REMINDER_DAY, settings.lastBackupReminderDayKey)
+            .putBoolean(KEY_OEM_TIP_SHOWN, settings.oemTipShown)
+            .putString(
+                KEY_PERSONAL_WA_TEMPLATE,
+                settings.personalWaTemplate.trim().ifBlank { GuardianPhoneHelper.DEFAULT_PERSONAL_WA_TEMPLATE }
+            )
+            .putString(KEY_CLASS_NAME_LABEL, settings.classNameLabel.trim().ifBlank { "Kas Kelas" })
+            .putString(KEY_TREASURER_NAME_LABEL, settings.treasurerNameLabel.trim().ifBlank { "Bendahara Kelas" })
+            .putString(KEY_PRESIDENT_NAME_LABEL, settings.presidentNameLabel.trim().ifBlank { "Ketua Kelas" })
+            .apply()
+    }
+
+    fun markBackupReminderSentToday(context: Context, dayKey: String = GuardianPhoneHelper.todayDayKey()) {
+        context.getSharedPreferences(REMINDER_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_LAST_BACKUP_REMINDER_DAY, dayKey)
+            .apply()
+    }
+
+    fun markOemTipShown(context: Context) {
+        context.getSharedPreferences(REMINDER_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_OEM_TIP_SHOWN, true)
             .apply()
     }
 

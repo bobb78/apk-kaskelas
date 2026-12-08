@@ -23,19 +23,23 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.BeachAccess
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Phone
 import androidx.compose.material.icons.rounded.SwipeRight
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
@@ -56,11 +60,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.MemberContactEntity
 import com.example.data.formatRupiah
 import com.example.data.formatRupiahCompact
 import com.example.reminder.CrossMonthAccountStatus
 import com.example.reminder.CrossMonthDuesSummary
 import com.example.reminder.DuesMatrixCalculator
+import com.example.reminder.GuardianPhoneHelper
 import com.example.reminder.MemberDuesMatrixRow
 import com.example.reminder.WeekCellStatus
 import com.example.reminder.YearMonthKey
@@ -70,6 +76,7 @@ import com.example.ui.theme.kasGoldColor
 import com.example.ui.theme.kasGoldContainer
 import com.example.ui.theme.kasIncomeColor
 import com.example.ui.theme.kasIncomeContainer
+import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -82,7 +89,12 @@ fun CrossMonthMatrixCard(
     modifier: Modifier = Modifier,
     onToggleWeek5: ((Boolean) -> Unit)? = null,
     onToggleHolidayWeek: ((YearMonthKey, Int) -> Unit)? = null,
-    onOpenStudentOptions: ((MemberDuesMatrixRow) -> Unit)? = null
+    onOpenStudentOptions: ((MemberDuesMatrixRow) -> Unit)? = null,
+    contactsByKey: Map<String, MemberContactEntity> = emptyMap(),
+    todayDayKey: String = GuardianPhoneHelper.todayDayKey(),
+    onEditWaContact: ((MemberDuesMatrixRow) -> Unit)? = null,
+    onBillViaWa: ((MemberDuesMatrixRow) -> Unit)? = null,
+    onBillAllArrears: (() -> Unit)? = null
 ) {
     val incomeClr = kasIncomeColor()
     val incomeBg = kasIncomeContainer()
@@ -317,9 +329,39 @@ fun CrossMonthMatrixCard(
                     )
                 }
 
+                val arrearsRowsCount = matrixSummary.rows.count {
+                    it.arrearsAmount > 0L || it.activeMonth.remainingAmount > 0L
+                }
+                if (arrearsRowsCount > 0 && onBillAllArrears != null) {
+                    FilledTonalButton(
+                        onClick = onBillAllArrears,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("matrix_bill_all_wa_button"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Send,
+                            contentDescription = null,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Tagih Semua Wali via WA ($arrearsRowsCount Siswa)",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
                 // Matrix Rows with Swipe-to-Pay
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val idLocale = Locale.forLanguageTag("id-ID")
                     matrixSummary.rows.forEach { row ->
+                        val contact = contactsByKey[row.studentName.trim().lowercase(idLocale)]
                         SwipeableMemberMatrixRow(
                             row = row,
                             globalWeeklyAmount = matrixSummary.weeklyAmount,
@@ -327,7 +369,11 @@ fun CrossMonthMatrixCard(
                                 onTapWeekCell(row.studentName, matrixSummary.activeMonth, weekNum)
                             },
                             onSwipePay = { onSwipePayRow(row) },
-                            onOpenOptions = onOpenStudentOptions?.let { cb -> { cb(row) } }
+                            onOpenOptions = onOpenStudentOptions?.let { cb -> { cb(row) } },
+                            contact = contact,
+                            todayDayKey = todayDayKey,
+                            onEditWaContact = onEditWaContact?.let { cb -> { cb(row) } },
+                            onBillViaWa = onBillViaWa?.let { cb -> { cb(row) } }
                         )
                     }
                 }
@@ -397,7 +443,11 @@ private fun SwipeableMemberMatrixRow(
     globalWeeklyAmount: Long,
     onTapWeekCell: (Int) -> Unit,
     onSwipePay: () -> Unit,
-    onOpenOptions: (() -> Unit)? = null
+    onOpenOptions: (() -> Unit)? = null,
+    contact: MemberContactEntity? = null,
+    todayDayKey: String = "",
+    onEditWaContact: (() -> Unit)? = null,
+    onBillViaWa: (() -> Unit)? = null
 ) {
     val incomeClr = kasIncomeColor()
     val incomeBg = kasIncomeContainer()
@@ -756,6 +806,106 @@ private fun SwipeableMemberMatrixRow(
                                 color = if (allDone) incomeClr else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
+                        }
+                    }
+                }
+
+                // Guardian WA number & direct billing row
+                if (onEditWaContact != null || onBillViaWa != null) {
+                    val hasArrears = row.arrearsAmount > 0L || row.activeMonth.remainingAmount > 0L
+                    val hasWaNumber = !contact?.guardianWaNumber.isNullOrBlank()
+                    val billedToday = !contact?.lastBilledDayKey.isNullOrBlank() &&
+                        contact?.lastBilledDayKey == todayDayKey
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (onEditWaContact != null) {
+                                Surface(
+                                    color = if (hasWaNumber) {
+                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surface
+                                    },
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable(onClick = onEditWaContact)
+                                        .testTag("matrix_wa_edit_${row.studentName}")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Phone,
+                                            contentDescription = "Nomor WA Wali ${row.studentName}",
+                                            tint = if (hasWaNumber) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = if (hasWaNumber) {
+                                                GuardianPhoneHelper.formatDisplayNumber(contact!!.guardianWaNumber)
+                                            } else {
+                                                "No. WA Wali"
+                                            },
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (hasWaNumber) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                            if (billedToday) {
+                                Surface(
+                                    color = incomeBg,
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.testTag("matrix_billed_today_${row.studentName}")
+                                ) {
+                                    Text(
+                                        text = "Sudah ditagih hari ini",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = incomeClr,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (hasArrears && onBillViaWa != null) {
+                            OutlinedButton(
+                                onClick = onBillViaWa,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier
+                                    .height(32.dp)
+                                    .testTag("matrix_bill_wa_${row.studentName}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.Send,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "Tagih via WA",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
                 }

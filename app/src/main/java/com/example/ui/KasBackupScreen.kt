@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -78,6 +79,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.BuildConfig
 import com.example.backup.BackupErrorType
 import com.example.backup.BackupInspectOutcome
 import com.example.backup.BackupUiState
@@ -100,6 +102,9 @@ import com.example.ui.theme.kasGoldColor
 import com.example.ui.theme.kasGoldContainer
 import com.example.ui.theme.kasIncomeColor
 import com.example.ui.theme.kasIncomeContainer
+import com.example.update.ReleaseUpdateChecker
+import com.example.update.ReleaseUpdateInfo
+import com.example.update.UpdateCheckOutcome
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -408,6 +413,7 @@ fun KasBackupScreen(
                 onShowMessage("Pemilih berkas tidak tersedia pada perangkat ini.")
             }
         },
+        onShowMessage = onShowMessage,
         modifier = modifier
     )
 
@@ -509,8 +515,11 @@ fun KasBackupContent(
     onExportLocalZipClick: () -> Unit = onExportLocalJsonClick,
     onImportLocalZipClick: () -> Unit = onImportLocalJsonClick,
     onInspectLocalArchiveFile: (LocalBackupFileInfo) -> Unit = {},
-    onInspectDriveBackup: ((fileId: String?) -> Unit)? = null
+    onInspectDriveBackup: ((fileId: String?) -> Unit)? = null,
+    onShowMessage: (String) -> Unit = {}
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val isDark = LocalKasIsDark.current
     val incomeColor = kasIncomeColor()
     val incomeContainer = kasIncomeContainer()
@@ -522,6 +531,9 @@ fun KasBackupContent(
     val heroSubTextColor = Color(0xFFDBEAFE)
 
     var showRestoreDialog by remember { mutableStateOf(false) }
+    var isCheckingUpdate by remember { mutableStateOf(false) }
+    var showRepoNotConfiguredDialog by remember { mutableStateOf(false) }
+    var availableUpdateInfo by remember { mutableStateOf<ReleaseUpdateInfo?>(null) }
 
     val idLocale = remember { Locale.forLanguageTag("id-ID") }
     val dateFormatter = remember(idLocale) {
@@ -1441,6 +1453,93 @@ fun KasBackupContent(
                 }
             }
         }
+
+        // 6. Pembaruan Aplikasi (Optional GitHub Releases check; safe when RELEASE_REPO_SLUG empty)
+        item {
+            OutlinedCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("app_update_card"),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Rounded.SystemUpdate,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Pembaruan Aplikasi (${BuildConfig.VERSION_NAME})",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (ReleaseUpdateChecker.isConfigured()) {
+                                    "Periksa rilis terbaru di repositori GitHub resmi"
+                                } else {
+                                    "Cek pembaruan siap dipakai setelah slug repositori GitHub dikonfigurasi"
+                                },
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                isCheckingUpdate = true
+                                val outcome = ReleaseUpdateChecker.checkForUpdates()
+                                isCheckingUpdate = false
+                                when (outcome) {
+                                    UpdateCheckOutcome.RepoNotConfigured -> {
+                                        showRepoNotConfiguredDialog = true
+                                    }
+                                    is UpdateCheckOutcome.UpToDate -> {
+                                        onShowMessage("Aplikasi Kas Kelas sudah versi terbaru (${outcome.currentVersion}).")
+                                    }
+                                    is UpdateCheckOutcome.UpdateAvailable -> {
+                                        availableUpdateInfo = outcome.info
+                                    }
+                                    is UpdateCheckOutcome.Error -> {
+                                        onShowMessage(outcome.message)
+                                    }
+                                }
+                            }
+                        },
+                        enabled = !isCheckingUpdate && !uiState.isBusy,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("check_app_update_button"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (isCheckingUpdate) "Memeriksa Pembaruan..." else "Cek Pembaruan",
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
     }
 
     // Legacy fallback mode picker preserved for direct KasBackupContent UI unit tests
@@ -1520,6 +1619,76 @@ fun KasBackupContent(
             confirmButton = {
                 TextButton(onClick = { showRestoreDialog = false }) {
                     Text("Batal")
+                }
+            }
+        )
+    }
+
+    if (showRepoNotConfiguredDialog) {
+        AlertDialog(
+            onDismissRequest = { showRepoNotConfiguredDialog = false },
+            modifier = Modifier.testTag("repo_not_configured_dialog"),
+            title = {
+                Text(
+                    text = "Repositori Pembaruan Belum Diatur",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = "Pengecekan pembaruan otomatis dilewati karena konfigurasi RELEASE_REPO_SLUG belum diisi saat build. Saat sudah diisi (misalnya pemilik/repo GitHub), aplikasi dapat memeriksa rilis APK terbaru secara langsung tanpa izin pasang paket.",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                Button(onClick = { showRepoNotConfiguredDialog = false }) {
+                    Text("Mengerti", fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
+
+    availableUpdateInfo?.let { info ->
+        AlertDialog(
+            onDismissRequest = { availableUpdateInfo = null },
+            modifier = Modifier.testTag("backup_screen_update_dialog"),
+            title = {
+                Text(
+                    text = "Pembaruan Tersedia (${info.tagName})",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = info.releaseName,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp
+                    )
+                    Text(
+                        text = info.releaseNotes,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val url = info.htmlUrl
+                        availableUpdateInfo = null
+                        if (!ReleaseUpdateChecker.openReleaseDownloadPage(context, url)) {
+                            onShowMessage("Tidak dapat membuka browser untuk tautan rilis.")
+                        }
+                    }
+                ) {
+                    Text("Unduh", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { availableUpdateInfo = null }) {
+                    Text("Nanti")
                 }
             }
         )

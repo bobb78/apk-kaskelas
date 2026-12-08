@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -71,6 +72,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.ExportDataKind
 import com.example.data.KasCategory
 import com.example.data.KasRepository
 import com.example.data.PdfSignatureData
@@ -78,6 +80,7 @@ import com.example.data.TransactionEntity
 import com.example.data.formatRupiah
 import com.example.ui.components.CategoryComparisonBars
 import com.example.ui.components.CategoryDonutChart
+import com.example.ui.components.DataExportDialog
 import com.example.ui.components.MonthlyBalanceTrendChart
 import com.example.ui.components.MonthlyCashflowBarChart
 import com.example.ui.components.TransactionItemCard
@@ -107,6 +110,7 @@ fun KasReportScreen(
     onOpenAuditLogClick: (() -> Unit)? = null,
     onOpenOpnameClick: (() -> Unit)? = null,
     onOpenBookCloseClick: (() -> Unit)? = null,
+    onShowMessage: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -114,12 +118,15 @@ fun KasReportScreen(
     val summary by viewModel.summary.collectAsStateWithLifecycle()
     val analytics by viewModel.analyticsData.collectAsStateWithLifecycle()
     val allTransactions by viewModel.allTransactions.collectAsStateWithLifecycle()
+    val filteredTransactions by viewModel.filteredTransactions.collectAsStateWithLifecycle()
+    val matrixSummary by viewModel.crossMonthDuesSummary.collectAsStateWithLifecycle()
     val monthlyPeriodSaldo by viewModel.monthlyPeriodSaldo.collectAsStateWithLifecycle()
     val bookLockState by viewModel.bookLockState.collectAsStateWithLifecycle()
     val cashOpnames by viewModel.cashOpnames.collectAsStateWithLifecycle()
 
     var selectedChartTab by remember { mutableIntStateOf(0) } // 0: Tren Saldo, 1: Pengeluaran, 2: Pemasukan
     var selectedCategoryDrilldown by remember { mutableStateOf<String?>(null) }
+    var showDataExportDialog by remember { mutableStateOf(false) }
 
     val todayDateStr = remember {
         val sdf = SimpleDateFormat("dd MMMM yyyy", Locale.forLanguageTag("id-ID"))
@@ -404,6 +411,30 @@ fun KasReportScreen(
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = "Cetak / Simpan PDF & Pratinjau Poster",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = { showDataExportDialog = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("report_export_csv_xlsx_button"),
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.TableChart,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Ekspor CSV / Excel (.xlsx)",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -1018,6 +1049,19 @@ fun KasReportScreen(
                 }
             }
         }
+    }
+
+    if (showDataExportDialog) {
+        val hasFilter = filteredTransactions.size != allTransactions.size
+        DataExportDialog(
+            allTransactions = allTransactions,
+            filteredTransactions = filteredTransactions,
+            hasActiveFilter = hasFilter,
+            matrixSummary = matrixSummary,
+            initialKind = ExportDataKind.TRANSACTIONS,
+            onDismiss = { showDataExportDialog = false },
+            onShowMessage = onShowMessage
+        )
     }
 }
 

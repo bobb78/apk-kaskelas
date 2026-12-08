@@ -18,9 +18,11 @@ import kotlinx.coroutines.CoroutineScope
         BookLockEntity::class,
         MatrixHolidayEntity::class,
         MatrixExemptionEntity::class,
-        MemberDuesOverrideEntity::class
+        MemberDuesOverrideEntity::class,
+        ReceiptSequenceEntity::class,
+        MemberContactEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = true
 )
 abstract class KasDatabase : RoomDatabase() {
@@ -31,10 +33,12 @@ abstract class KasDatabase : RoomDatabase() {
     abstract fun cashOpnameDao(): CashOpnameDao
     abstract fun bookLockDao(): BookLockDao
     abstract fun matrixConfigDao(): MatrixConfigDao
+    abstract fun receiptSequenceDao(): ReceiptSequenceDao
+    abstract fun memberContactDao(): MemberContactDao
 
     companion object {
         const val DATABASE_NAME = "kas_kelas_clean_db"
-        const val DATABASE_VERSION = 4
+        const val DATABASE_VERSION = 5
 
         @Volatile
         private var INSTANCE: KasDatabase? = null
@@ -300,7 +304,40 @@ abstract class KasDatabase : RoomDatabase() {
             }
         }
 
-        val ALL_MIGRATIONS = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE transactions ADD COLUMN `receiptNumber` TEXT NOT NULL DEFAULT ''"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `receipt_sequences` (
+                        `year` INTEGER NOT NULL,
+                        `lastNumber` INTEGER NOT NULL,
+                        PRIMARY KEY(`year`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `member_contacts` (
+                        `studentKey` TEXT NOT NULL,
+                        `studentName` TEXT NOT NULL,
+                        `guardianWaNumber` TEXT NOT NULL DEFAULT '',
+                        `lastBilledDayKey` TEXT NOT NULL DEFAULT '',
+                        `updatedAtMillis` INTEGER NOT NULL,
+                        `uuid` TEXT NOT NULL DEFAULT '',
+                        PRIMARY KEY(`studentKey`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_member_contacts_uuid` ON `member_contacts` (`uuid`)"
+                )
+            }
+        }
+
+        val ALL_MIGRATIONS = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
 
         fun getDatabase(context: Context, scope: CoroutineScope? = null): KasDatabase {
             return INSTANCE ?: synchronized(this) {

@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Receipt
+import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -77,7 +78,8 @@ fun TransactionDetailDialog(
     transaction: TransactionEntity,
     onDismiss: () -> Unit,
     onEdit: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onOpenReceipt: ((TransactionEntity) -> Unit)? = null
 ) {
     val context = LocalContext.current
     var showDeleteConfirm by remember { mutableStateOf(false) }
@@ -345,6 +347,35 @@ fun TransactionDetailDialog(
                 }
 
                 Spacer(modifier = Modifier.height(24.dp))
+
+                if (isIncome && onOpenReceipt != null) {
+                    OutlinedButton(
+                        onClick = { onOpenReceipt(transaction) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("transaction_receipt_button"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ReceiptLong,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (transaction.receiptNumber.isNotBlank()) {
+                                "Kwitansi (${transaction.receiptNumber})"
+                            } else {
+                                "Kwitansi (PNG / PDF A5)"
+                            },
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                }
 
                 // Action Buttons
                 Row(

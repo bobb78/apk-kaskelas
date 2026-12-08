@@ -26,6 +26,7 @@ import com.example.data.KasDatabase
 import com.example.data.KasRepository
 import com.example.data.MatrixExemptionEntity
 import com.example.data.MatrixHolidayEntity
+import com.example.data.MemberContactEntity
 import com.example.data.MemberDuesOverrideEntity
 import com.example.data.MonthlyPeriodSaldo
 import com.example.data.PdfSignatureData
@@ -36,10 +37,12 @@ import com.example.data.formatRupiah
 import com.example.reminder.CrossMonthDuesSummary
 import com.example.reminder.DuesMatrixCalculator
 import com.example.reminder.KasReminderManager
+import com.example.reminder.KasReminderScheduler
 import com.example.reminder.MemberDuesMatrixRow
 import com.example.reminder.ReminderSettings
 import com.example.reminder.UnpaidSummary
 import com.example.reminder.YearMonthKey
+import com.example.widget.KasWidgetUpdater
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -169,6 +172,7 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
     val matrixHolidays: StateFlow<List<MatrixHolidayEntity>>
     val matrixExemptions: StateFlow<List<MatrixExemptionEntity>>
     val memberOverrides: StateFlow<List<MemberDuesOverrideEntity>>
+    val memberContacts: StateFlow<List<MemberContactEntity>>
 
     private val _selectedReportMonth = MutableStateFlow(YearMonthKey.fromMillis(System.currentTimeMillis()))
     val selectedReportMonth: StateFlow<YearMonthKey> = _selectedReportMonth
@@ -180,8 +184,13 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
     // Undo delete cache
     private val _lastDeletedTransaction = MutableStateFlow<TransactionEntity?>(null)
 
-    // PDF Digital Signatures
-    private val _pdfSignatures = MutableStateFlow(PdfSignatureData())
+    // PDF Digital Signatures (seeded with persisted treasurer/president labels)
+    private val _pdfSignatures = MutableStateFlow(
+        PdfSignatureData(
+            treasurerName = _reminderSettings.value.treasurerNameLabel,
+            presidentName = _reminderSettings.value.presidentNameLabel
+        )
+    )
     val pdfSignatures: StateFlow<PdfSignatureData> = _pdfSignatures
 
     init {
@@ -231,6 +240,12 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
         )
 
         memberOverrides = repository.memberOverrides.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList()
+        )
+
+        memberContacts = repository.allMemberContacts.stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = emptyList()
@@ -576,6 +591,7 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
         personName: String = "",
         notes: String = "",
         receiptUri: String = "",
+        onInsertedTx: ((TransactionEntity) -> Unit)? = null,
         onResult: ((Boolean, String) -> Unit)? = null
     ) {
         viewModelScope.launch {
@@ -592,6 +608,10 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
             when (val res = repository.insertTransactionSafely(entity)) {
                 is RepoActionResult.Success -> {
                     DriveBackupManager.scheduleDebouncedBackupOnDataChange(getApplication())
+                    if (onInsertedTx != null) {
+                        val inserted = repository.getById(res.data) ?: entity.copy(id = res.data)
+                        onInsertedTx(inserted)
+                    }
                     onResult?.invoke(true, "Transaksi berhasil dicatat!")
                 }
                 is RepoActionResult.BlockedByLock -> {
@@ -955,6 +975,7 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
         yearMonth: YearMonthKey = _selectedMatrixMonth.value,
         weekNumber: Int,
         amount: Long? = null,
+        onInsertedTx: ((TransactionEntity) -> Unit)? = null,
         onResult: ((Boolean, String) -> Unit)? = null
     ) {
         val maxWeek = if (crossMonthDuesSummary.value.showWeek5) 5 else 4
@@ -989,12 +1010,14 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
             dateMillis = yearMonth.timestampForWeek(cleanWeek),
             personName = studentName.trim(),
             notes = "Dicatat dari Matriks Iuran Lintas Bulan",
+            onInsertedTx = onInsertedTx,
             onResult = onResult
         )
     }
 
     fun swipePayNextForStudent(
         row: MemberDuesMatrixRow,
+        onInsertedTx: ((TransactionEntity) -> Unit)? = null,
         onResult: ((Boolean, String) -> Unit)? = null
     ): String {
         val (targetMonth, fullRemaining) = DuesMatrixCalculator.calculateSwipePayFullRemainingAmount(row)
@@ -1032,6 +1055,7 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
             dateMillis = targetDateMillis,
             personName = row.studentName.trim(),
             notes = "Lunasi sisa via geser kanan Matriks Iuran",
+            onInsertedTx = onInsertedTx,
             onResult = { ok, errOrOk ->
                 onResult?.invoke(ok, if (ok) labelMsg else errOrOk)
             }
@@ -1122,10 +1146,62 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- PDF Digital Signature ---
+    // --- PDF Digital Signature & Official Receipt Issuance (v2.4.0) ---
 
-    fun updatePdfSignatures(signatures: PdfSignatureData) {
+    fun updatePdfSignatures(signatures: PdfSignatureData, classNameLabel: String? = null) {
         _pdfSignatures.value = signatures
+        val current = _reminderSettings.value
+        val next = current.copy(
+            treasurerNameLabel = signatures.treasurerName.trim().ifBlank { "Bendahara Kelas" },
+            presidentNameLabel = signatures.presidentName.trim().ifBlank { "Ketua Kelas" },
+            classNameLabel = classNameLabel?.trim()?.takeIf { it.isNotBlank() } ?: current.classNameLabel
+        )
+        if (next != current) {
+            KasReminderManager.saveSettings(getApplication(), next)
+            _reminderSettings.value = next
+        }
+    }
+
+    fun issueOfficialReceipt(
+        txId: Long,
+        onResult: (RepoActionResult<TransactionEntity>) -> Unit
+    ) {
+        viewModelScope.launch {
+            val res = repository.issueReceiptNumberSafely(txId)
+            if (res is RepoActionResult.Success) {
+                DriveBackupManager.scheduleDebouncedBackupOnDataChange(getApplication())
+            }
+            onResult(res)
+        }
+    }
+
+    fun saveGuardianWaContact(
+        studentName: String,
+        rawWaInput: String,
+        onResult: (Boolean, String) -> Unit
+    ) {
+        viewModelScope.launch {
+            when (val res = repository.upsertMemberContactSafely(studentName, rawWaInput)) {
+                is RepoActionResult.Success -> {
+                    DriveBackupManager.scheduleDebouncedBackupOnDataChange(getApplication())
+                    onResult(true, res.message)
+                }
+                is RepoActionResult.BlockedByLock -> onResult(false, res.message)
+                is RepoActionResult.Error -> onResult(false, res.message)
+            }
+        }
+    }
+
+    fun markStudentBilledToday(studentName: String) {
+        viewModelScope.launch {
+            repository.markMemberBilledTodaySafely(studentName)
+        }
+    }
+
+    fun dismissOemBatteryTip() {
+        val app = getApplication<Application>()
+        KasReminderManager.markOemTipShown(app)
+        _reminderSettings.value = _reminderSettings.value.copy(oemTipShown = true)
     }
 
     fun computeSummaryFor(txList: List<TransactionEntity>): KasSummary {
@@ -1187,6 +1263,7 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             DriveBackupManager.scheduleDebouncedBackupOnDataChange(getApplication())
+            KasWidgetUpdater.requestUpdateAll(getApplication())
         }
         return added
     }
@@ -1204,11 +1281,13 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         DriveBackupManager.scheduleDebouncedBackupOnDataChange(getApplication())
+        KasWidgetUpdater.requestUpdateAll(getApplication())
     }
 
     fun markStudentPaidThisMonth(
         studentName: String,
         amount: Long = _reminderSettings.value.monthlyTargetAmount,
+        onInsertedTx: ((TransactionEntity) -> Unit)? = null,
         onResult: ((Boolean, String) -> Unit)? = null
     ) {
         val monthLabel = SimpleDateFormat("MMMM yyyy", idLocale).format(Date())
@@ -1219,6 +1298,7 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
             category = KasCategory.IURAN_BULANAN.name,
             personName = studentName.trim(),
             notes = "Dicatat dari Anggota & Tagihan Kas",
+            onInsertedTx = onInsertedTx,
             onResult = onResult
         )
     }
@@ -1228,13 +1308,15 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
         val prev = _reminderSettings.value
         KasReminderManager.saveSettings(app, newSettings)
         _reminderSettings.value = newSettings
+        KasReminderScheduler.rescheduleAll(app)
+        KasWidgetUpdater.requestUpdateAll(app)
         if (prev != newSettings) {
             viewModelScope.launch {
                 repository.recordConfigOrRosterAudit(
                     entityType = "MATRIKS",
                     entityUuid = "settings_${System.currentTimeMillis()}",
                     action = AuditAction.UBAH,
-                    summary = "Ubah pengaturan iuran (target ${formatRupiah(newSettings.monthlyTargetAmount)}, minggu ke-5=${if (newSettings.showWeek5) "Aktif" else "Mati"})"
+                    summary = "Ubah pengaturan iuran & pengingat (target ${formatRupiah(newSettings.monthlyTargetAmount)}, minggu ke-5=${if (newSettings.showWeek5) "Aktif" else "Mati"})"
                 )
             }
         }

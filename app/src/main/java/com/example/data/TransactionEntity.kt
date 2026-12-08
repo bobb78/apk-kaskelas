@@ -88,7 +88,9 @@ data class TransactionEntity(
     @ColumnInfo(defaultValue = "''")
     val uuid: String = UUID.randomUUID().toString(),
     @ColumnInfo(defaultValue = "NULL")
-    val deletedAt: Long? = null
+    val deletedAt: Long? = null,
+    @ColumnInfo(defaultValue = "''")
+    val receiptNumber: String = ""
 ) {
     val isIncome: Boolean
         get() = type.equals(TransactionType.PEMASUKAN.name, ignoreCase = true)

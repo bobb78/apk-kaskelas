@@ -73,9 +73,14 @@ private data class SignatureStroke(val points: List<Offset>)
 fun DigitalSignatureDialog(
     initialSignatures: PdfSignatureData,
     onDismiss: () -> Unit,
-    onSaveSignatures: (PdfSignatureData) -> Unit
+    onSaveSignatures: (PdfSignatureData) -> Unit,
+    initialClassName: String = "Kas Kelas",
+    onSaveClassName: ((String) -> Unit)? = null
 ) {
     var activeRoleTab by remember { mutableIntStateOf(0) } // 0 = Bendahara, 1 = Ketua Kelas
+    var classNameInput by remember(initialClassName) {
+        mutableStateOf(initialClassName)
+    }
     var treasurerName by remember(initialSignatures) {
         mutableStateOf(initialSignatures.treasurerName)
     }
@@ -148,6 +153,20 @@ fun DigitalSignatureDialog(
                             Text(label, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
+                }
+
+                if (onSaveClassName != null) {
+                    OutlinedTextField(
+                        value = classNameInput,
+                        onValueChange = { classNameInput = it },
+                        label = { Text("Nama Kelas / Sekolah (tampil di Kwitansi)") },
+                        placeholder = { Text("Misal: XII IPA 2 • SMA Negeri 1") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("signature_class_name_input")
+                    )
                 }
 
                 val isTreasurer = activeRoleTab == 0
@@ -283,6 +302,7 @@ fun DigitalSignatureDialog(
                             } else {
                                 initialSignatures.presidentSignature
                             }
+                            onSaveClassName?.invoke(classNameInput.trim().ifBlank { "Kas Kelas" })
                             onSaveSignatures(
                                 PdfSignatureData(
                                     treasurerName = treasurerName.trim().ifBlank { "Bendahara Kelas" },

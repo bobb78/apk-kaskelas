@@ -19,16 +19,26 @@
 
 # Data, Room entities, enums & PDF/Receipt/Audit models
 -keep class com.example.data.**Entity { *; }
+-keep class com.example.data.TransactionEntity { *; }
 -keep class com.example.data.TransactionType { *; }
 -keep class com.example.data.KasCategory { *; }
 -keep class com.example.data.GoalPresetCategory { *; }
 -keep class com.example.data.AuditAction { *; }
 -keep class com.example.data.PdfSignatureData { *; }
 -keep class com.example.data.MonthlyPeriodSaldo { *; }
+-keep class com.example.data.KasDataExporter { *; }
+-keep class com.example.data.KasReceiptExporter { *; }
 
-# Reminder settings & summary models included in JSON backup/restore
+# Reminder settings, Boot receiver & Update checker models
 -keep class com.example.reminder.ReminderSettings { *; }
 -keep class com.example.reminder.UnpaidSummary { *; }
+-keep class com.example.reminder.BootRescheduleReceiver { *; }
+-keep class com.example.update.ReleaseUpdateInfo { *; }
+
+# Jetpack Glance Widgets & ActionCallbacks
+-keep class com.example.widget.** { *; }
+-keep class * extends androidx.glance.appwidget.GlanceAppWidgetReceiver { *; }
+-keep class * extends androidx.glance.appwidget.action.ActionCallback { *; }
 
 # Room Database & Entities
 -keep class * extends androidx.room.RoomDatabase

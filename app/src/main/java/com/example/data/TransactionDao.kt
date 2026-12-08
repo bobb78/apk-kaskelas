@@ -68,6 +68,12 @@ interface TransactionDao {
     @Query("SELECT COUNT(*) FROM transactions WHERE receiptUri = :receiptUri AND id != :excludeTxId")
     suspend fun countReceiptReferencesExcludingTx(receiptUri: String, excludeTxId: Long): Int
 
+    @Query("UPDATE transactions SET receiptNumber = :receiptNumber WHERE id = :id")
+    suspend fun updateReceiptNumber(id: Long, receiptNumber: String)
+
+    @Query("SELECT receiptNumber FROM transactions WHERE receiptNumber LIKE :yearPrefix || '%'")
+    suspend fun getReceiptNumbersForYearPrefix(yearPrefix: String): List<String>
+
     @Delete
     suspend fun deleteTransaction(transaction: TransactionEntity)
 

@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -38,6 +39,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -48,7 +50,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -61,10 +65,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.ExportDataKind
 import com.example.data.KasCategory
 import com.example.data.TransactionEntity
 import com.example.data.TransactionType
 import com.example.data.formatRupiah
+import com.example.reminder.CrossMonthDuesSummary
+import com.example.ui.components.DataExportDialog
 import com.example.ui.components.TransactionItemCard
 import com.example.ui.components.getCategoryIcon
 import com.example.ui.theme.BlueGradientEnd
@@ -83,6 +90,7 @@ fun KasHistoryScreen(
     onTransactionClick: (TransactionEntity) -> Unit = {},
     trashedCount: Int = 0,
     onOpenTrashClick: (() -> Unit)? = null,
+    onShowMessage: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val allTransactions by (transactionViewModel?.transactions ?: kasViewModel!!.allTransactions)
@@ -97,6 +105,7 @@ fun KasHistoryScreen(
         .collectAsStateWithLifecycle()
     val vmTrashedList = kasViewModel?.trashedTransactions?.collectAsStateWithLifecycle()?.value
     val effectiveTrashedCount = vmTrashedList?.size ?: trashedCount
+    val matrixSummary = kasViewModel?.crossMonthDuesSummary?.collectAsStateWithLifecycle()?.value
 
     val filteredSummary = remember(filteredTransactions) {
         var income = 0L
@@ -135,6 +144,8 @@ fun KasHistoryScreen(
         onTransactionClick = onTransactionClick,
         trashedCount = effectiveTrashedCount,
         onOpenTrashClick = onOpenTrashClick,
+        matrixSummary = matrixSummary,
+        onShowMessage = onShowMessage,
         modifier = modifier
     )
 }
@@ -155,8 +166,12 @@ fun KasHistoryContent(
     onTransactionClick: (TransactionEntity) -> Unit = {},
     trashedCount: Int = 0,
     onOpenTrashClick: (() -> Unit)? = null,
+    matrixSummary: CrossMonthDuesSummary? = null,
+    onShowMessage: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    var showExportDialog by remember { mutableStateOf(false) }
+
     val hasActiveFilter = searchQuery.isNotBlank() ||
         currentFilterType != FilterType.ALL ||
         selectedCategoryFilter != null
@@ -355,6 +370,32 @@ fun KasHistoryContent(
                             Text("Buka", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
+                }
+            }
+        }
+
+        // 1c. Ekspor CSV / Excel (.xlsx) Quick Action
+        if (matrixSummary != null) {
+            item {
+                OutlinedButton(
+                    onClick = { showExportDialog = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("history_export_csv_xlsx_button"),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.TableChart,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Ekspor CSV / Excel (.xlsx)",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
         }
@@ -656,6 +697,18 @@ fun KasHistoryContent(
                 }
             }
         }
+    }
+
+    if (showExportDialog && matrixSummary != null) {
+        DataExportDialog(
+            allTransactions = allTransactions,
+            filteredTransactions = transactions,
+            hasActiveFilter = hasActiveFilter,
+            matrixSummary = matrixSummary,
+            initialKind = ExportDataKind.TRANSACTIONS,
+            onDismiss = { showExportDialog = false },
+            onShowMessage = onShowMessage
+        )
     }
 }
 
