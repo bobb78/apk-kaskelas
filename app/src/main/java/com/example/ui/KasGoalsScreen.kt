@@ -130,11 +130,16 @@ fun KasGoalsScreen(
                 amount = amount,
                 isWithdrawal = isWithdraw,
                 notes = notes
-            )
-            onShowMessage(
-                if (isWithdraw) "Penarikan dana ${formatRupiah(amount)} dicatat."
-                else "Setoran target dana ${formatRupiah(amount)} tercatat!"
-            )
+            ) { ok, msg ->
+                if (ok) {
+                    onShowMessage(
+                        if (isWithdraw) "Penarikan dana ${formatRupiah(amount)} dicatat."
+                        else "Setoran target dana ${formatRupiah(amount)} tercatat!"
+                    )
+                } else {
+                    onShowMessage(msg)
+                }
+            }
         },
         modifier = modifier
     )

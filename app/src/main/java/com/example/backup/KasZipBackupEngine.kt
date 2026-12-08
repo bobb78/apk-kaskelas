@@ -87,13 +87,34 @@ object KasZipBackupEngine {
             if (c.uuid.isBlank()) c.copy(uuid = UUID.randomUUID().toString()) else c
         }
 
+        val normalizedLogs = payload.auditLogs.map {
+            if (it.uuid.isBlank()) it.copy(uuid = UUID.randomUUID().toString()) else it
+        }
+        val normalizedOpnames = payload.cashOpnames.map {
+            if (it.uuid.isBlank()) it.copy(uuid = UUID.randomUUID().toString()) else it
+        }
+        val normalizedHolidays = payload.matrixHolidays.map {
+            if (it.uuid.isBlank()) it.copy(uuid = UUID.randomUUID().toString()) else it
+        }
+        val normalizedExemptions = payload.matrixExemptions.map {
+            if (it.uuid.isBlank()) it.copy(uuid = UUID.randomUUID().toString()) else it
+        }
+        val normalizedOverrides = payload.memberOverrides.map {
+            if (it.uuid.isBlank()) it.copy(uuid = UUID.randomUUID().toString()) else it
+        }
+
         val enrichedPayload = payload.copy(
             schemaVersion = KasBackupPayload.CURRENT_SCHEMA_VERSION,
             dbSchemaVersion = KasDatabase.DATABASE_VERSION,
             transactions = normalizedTxs,
             goals = normalizedGoals,
             goalContributions = normalizedContribs,
-            bundledPhotoPathsByTxUuid = bundledMap
+            bundledPhotoPathsByTxUuid = bundledMap,
+            auditLogs = normalizedLogs,
+            cashOpnames = normalizedOpnames,
+            matrixHolidays = normalizedHolidays,
+            matrixExemptions = normalizedExemptions,
+            memberOverrides = normalizedOverrides
         )
 
         val dataJsonBytes = BackupJsonCodec.encodePayload(enrichedPayload).toByteArray(Charsets.UTF_8)
@@ -116,7 +137,10 @@ object KasZipBackupEngine {
             goalContributionCount = enrichedPayload.goalContributions.size,
             rosterCount = enrichedPayload.studentRoster.size,
             photoCount = photoEntries.size,
-            checksums = checksums
+            checksums = checksums,
+            auditLogCount = enrichedPayload.auditLogs.size,
+            opnameCount = enrichedPayload.cashOpnames.size,
+            isBookLocked = enrichedPayload.bookLock?.isLocked == true
         )
         val manifestBytes = encodeManifest(manifest).toByteArray(Charsets.UTF_8)
 
@@ -352,9 +376,10 @@ object KasZipBackupEngine {
         goalDao: GoalDao?
     ): RestorePreviewSummary {
         val payload = data.payload
-        val existingTxs = dao.getAllTransactionsSync()
+        val existingTxsAll = dao.getAllTransactionsIncludingDeletedSync()
+        val existingActiveTxs = existingTxsAll.filter { !it.isDeleted }
         val existingTxKeys = mutableSetOf<String>()
-        for (tx in existingTxs) {
+        for (tx in existingTxsAll) {
             existingTxKeys.add(BackupJsonCodec.transactionDedupeKey(tx))
             existingTxKeys.add(BackupJsonCodec.legacyTransactionHash(tx))
         }
@@ -386,7 +411,6 @@ object KasZipBackupEngine {
         var goalsSkipMerge = 0
         val idMap = mutableMapOf<Long, Long>()
         var syntheticNextId = -1L
-        val newlyCreatedIds = mutableSetOf<Long>()
 
         for (goal in payload.goals) {
             val key = BackupJsonCodec.goalDedupeKey(goal)
@@ -398,7 +422,6 @@ object KasZipBackupEngine {
                 goalsAddMerge++
                 val tempId = syntheticNextId--
                 idMap[goal.id] = tempId
-                newlyCreatedIds.add(tempId)
                 existingGoalMap[key] = goal.copy(id = tempId)
             }
         }
@@ -438,8 +461,8 @@ object KasZipBackupEngine {
             }
         }
 
-        val currentBalance = existingTxs.sumOf { if (it.isIncome) it.amount else -it.amount }
-        val mergeAddedBalance = mergeAddedTxs.sumOf { if (it.isIncome) it.amount else -it.amount }
+        val currentBalance = existingActiveTxs.sumOf { if (it.isIncome) it.amount else -it.amount }
+        val mergeAddedBalance = mergeAddedTxs.filter { !it.isDeleted }.sumOf { if (it.isIncome) it.amount else -it.amount }
         val backupBalance = payload.balance
 
         val mergeCounts = ModePreviewCounts(
@@ -474,8 +497,9 @@ object KasZipBackupEngine {
             resultingBalance = backupBalance
         )
 
-        val minDate = payload.transactions.minOfOrNull { it.dateMillis }
-        val maxDate = payload.transactions.maxOfOrNull { it.dateMillis }
+        val dateSource = payload.activeTransactions.ifEmpty { payload.transactions }
+        val minDate = dateSource.minOfOrNull { it.dateMillis }
+        val maxDate = dateSource.maxOfOrNull { it.dateMillis }
 
         return RestorePreviewSummary(
             sourceLabel = data.sourceLabel,
@@ -511,6 +535,9 @@ object KasZipBackupEngine {
                 put("goalContributions", m.goalContributionCount)
                 put("studentRoster", m.rosterCount)
                 put("photos", m.photoCount)
+                put("auditLogs", m.auditLogCount)
+                put("cashOpnames", m.opnameCount)
+                put("isBookLocked", m.isBookLocked)
             })
             val cs = JSONObject()
             m.checksums.forEach { (k, v) -> cs.put(k, v) }
@@ -542,7 +569,10 @@ object KasZipBackupEngine {
             goalContributionCount = counts?.optInt("goalContributions", 0) ?: 0,
             rosterCount = counts?.optInt("studentRoster", 0) ?: 0,
             photoCount = counts?.optInt("photos", 0) ?: 0,
-            checksums = checksums
+            checksums = checksums,
+            auditLogCount = counts?.optInt("auditLogs", 0) ?: 0,
+            opnameCount = counts?.optInt("cashOpnames", 0) ?: 0,
+            isBookLocked = counts?.optBoolean("isBookLocked", false) ?: false
         )
     }
 

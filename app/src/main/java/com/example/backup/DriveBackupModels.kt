@@ -2,16 +2,24 @@ package com.example.backup
 
 import android.os.Build
 import androidx.annotation.Keep
+import com.example.data.AuditAction
+import com.example.data.AuditLogEntity
+import com.example.data.BookLockEntity
+import com.example.data.CashOpnameEntity
 import com.example.data.GoalContributionEntity
 import com.example.data.GoalEntity
 import com.example.data.GoalPresetCategory
 import com.example.data.KasCategory
+import com.example.data.MatrixExemptionEntity
+import com.example.data.MatrixHolidayEntity
+import com.example.data.MemberDuesOverrideEntity
 import com.example.data.TransactionEntity
 import com.example.data.TransactionType
 import com.example.reminder.ReminderSettings
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
+import java.util.UUID
 
 @Keep
 enum class BackupErrorType(val label: String) {
@@ -39,20 +47,29 @@ data class KasBackupPayload(
     val goals: List<GoalEntity> = emptyList(),
     val goalContributions: List<GoalContributionEntity> = emptyList(),
     val bundledPhotoPathsByTxUuid: Map<String, String> = emptyMap(),
-    val dbSchemaVersion: Int = CURRENT_DB_SCHEMA_VERSION
+    val dbSchemaVersion: Int = CURRENT_DB_SCHEMA_VERSION,
+    val auditLogs: List<AuditLogEntity> = emptyList(),
+    val cashOpnames: List<CashOpnameEntity> = emptyList(),
+    val bookLock: BookLockEntity? = null,
+    val matrixHolidays: List<MatrixHolidayEntity> = emptyList(),
+    val matrixExemptions: List<MatrixExemptionEntity> = emptyList(),
+    val memberOverrides: List<MemberDuesOverrideEntity> = emptyList()
 ) {
+    val activeTransactions: List<TransactionEntity>
+        get() = transactions.filter { !it.isDeleted }
+
     val totalIncome: Long
-        get() = transactions.filter { it.isIncome }.sumOf { it.amount }
+        get() = transactions.filter { !it.isDeleted && it.isIncome }.sumOf { it.amount }
 
     val totalExpense: Long
-        get() = transactions.filter { !it.isIncome }.sumOf { it.amount }
+        get() = transactions.filter { !it.isDeleted && !it.isIncome }.sumOf { it.amount }
 
     val balance: Long
         get() = totalIncome - totalExpense
 
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 2
-        const val CURRENT_DB_SCHEMA_VERSION = 3
+        const val CURRENT_SCHEMA_VERSION = 3
+        const val CURRENT_DB_SCHEMA_VERSION = 4
     }
 }
 
@@ -60,8 +77,8 @@ data class KasBackupPayload(
 data class BackupManifest(
     val format: String = "KasKelasBackupZip",
     val formatVersion: Int = 1,
-    val appVersion: String = "2.2.0",
-    val appVersionCode: Int = 4,
+    val appVersion: String = "2.3.0",
+    val appVersionCode: Int = 5,
     val schemaVersion: Int = KasBackupPayload.CURRENT_SCHEMA_VERSION,
     val dbSchemaVersion: Int = KasBackupPayload.CURRENT_DB_SCHEMA_VERSION,
     val createdAtMillis: Long = System.currentTimeMillis(),
@@ -70,7 +87,10 @@ data class BackupManifest(
     val goalContributionCount: Int = 0,
     val rosterCount: Int = 0,
     val photoCount: Int = 0,
-    val checksums: Map<String, String> = emptyMap()
+    val checksums: Map<String, String> = emptyMap(),
+    val auditLogCount: Int = 0,
+    val opnameCount: Int = 0,
+    val isBookLocked: Boolean = false
 )
 
 @Keep
@@ -141,7 +161,6 @@ data class DriveBackupSettings(
     val lastBackupFileId: String? = null,
     val lastBackedUpTransactionCount: Int = 0,
     val lastRestoreMillis: Long = 0L,
-    // v2.2.0 honest local & Drive indicator tracking
     val localLastAttemptAt: Long = 0L,
     val localLastSuccessAt: Long = 0L,
     val localLastError: String? = null,
@@ -207,10 +226,13 @@ object BackupJsonCodec {
             put("accountEmail", payload.accountEmail)
             put("deviceModel", payload.deviceModel)
             put("summary", JSONObject().apply {
-                put("transactionCount", payload.transactions.size)
+                put("transactionCount", payload.activeTransactions.size)
+                put("trashedCount", payload.transactions.count { it.isDeleted })
                 put("rosterCount", payload.studentRoster.size)
                 put("goalsCount", payload.goals.size)
                 put("goalContributionsCount", payload.goalContributions.size)
+                put("auditLogCount", payload.auditLogs.size)
+                put("opnameCount", payload.cashOpnames.size)
                 put("totalIncome", payload.totalIncome)
                 put("totalExpense", payload.totalExpense)
                 put("balance", payload.balance)
@@ -230,6 +252,9 @@ object BackupJsonCodec {
                     put("personName", tx.personName)
                     put("notes", tx.notes)
                     put("receiptUri", tx.receiptUri)
+                    if (tx.deletedAt != null) {
+                        put("deletedAt", tx.deletedAt)
+                    }
                     val bundledPath = payload.bundledPhotoPathsByTxUuid[tx.uuid]
                     if (!bundledPath.isNullOrBlank()) {
                         put("receiptZipPath", bundledPath)
@@ -251,6 +276,7 @@ object BackupJsonCodec {
                 put("minute", payload.reminderSettings.minute)
                 put("monthlyTargetAmount", payload.reminderSettings.monthlyTargetAmount)
                 put("customNote", payload.reminderSettings.customNote)
+                put("showWeek5", payload.reminderSettings.showWeek5)
             })
 
             val goalUuidById = payload.goals.associate { it.id to it.uuid }
@@ -294,13 +320,103 @@ object BackupJsonCodec {
                 })
             }
             put("goalContributions", contribArray)
+
+            // v2.3.0 audit logs, opnames, book lock, matrix configs
+            val auditArray = JSONArray()
+            payload.auditLogs.forEach { log ->
+                auditArray.put(JSONObject().apply {
+                    put("uuid", log.uuid)
+                    put("timestampMillis", log.timestampMillis)
+                    put("entityType", log.entityType)
+                    put("entityUuid", log.entityUuid)
+                    put("action", log.action)
+                    put("summary", log.summary)
+                    put("beforeJson", log.beforeJson)
+                    put("afterJson", log.afterJson)
+                    put("reason", log.reason)
+                })
+            }
+            put("auditLogs", auditArray)
+
+            val opnameArray = JSONArray()
+            payload.cashOpnames.forEach { op ->
+                opnameArray.put(JSONObject().apply {
+                    put("uuid", op.uuid)
+                    put("opnameDateMillis", op.opnameDateMillis)
+                    put("createdAtMillis", op.createdAtMillis)
+                    put("countedAmount", op.countedAmount)
+                    put("expectedAmount", op.expectedAmount)
+                    put("differenceAmount", op.differenceAmount)
+                    put("includeGoals", op.includeGoals)
+                    put("goalsBalanceAtTime", op.goalsBalanceAtTime)
+                    put("cashBalanceAtTime", op.cashBalanceAtTime)
+                    put("denominationJson", op.denominationJson)
+                    put("isManualTotal", op.isManualTotal)
+                    put("notes", op.notes)
+                })
+            }
+            put("cashOpnames", opnameArray)
+
+            payload.bookLock?.let { lock ->
+                put("bookLock", JSONObject().apply {
+                    put("id", lock.id)
+                    if (lock.lockDateMillis != null) {
+                        put("lockDateMillis", lock.lockDateMillis)
+                    } else {
+                        put("lockDateMillis", JSONObject.NULL)
+                    }
+                    if (lock.lockedAtMillis != null) {
+                        put("lockedAtMillis", lock.lockedAtMillis)
+                    } else {
+                        put("lockedAtMillis", JSONObject.NULL)
+                    }
+                    put("lastReason", lock.lastReason)
+                    put("updatedAtMillis", lock.updatedAtMillis)
+                })
+            }
+
+            val holidayArray = JSONArray()
+            payload.matrixHolidays.forEach { h ->
+                holidayArray.put(JSONObject().apply {
+                    put("uuid", h.uuid)
+                    put("yearMonth", h.yearMonth)
+                    put("weekNumber", h.weekNumber)
+                    put("createdAtMillis", h.createdAtMillis)
+                })
+            }
+            put("matrixHolidays", holidayArray)
+
+            val exemptionArray = JSONArray()
+            payload.matrixExemptions.forEach { ex ->
+                exemptionArray.put(JSONObject().apply {
+                    put("uuid", ex.uuid)
+                    put("studentKey", ex.studentKey)
+                    put("studentName", ex.studentName)
+                    put("yearMonth", ex.yearMonth)
+                    put("reason", ex.reason)
+                    put("createdAtMillis", ex.createdAtMillis)
+                })
+            }
+            put("matrixExemptions", exemptionArray)
+
+            val overrideArray = JSONArray()
+            payload.memberOverrides.forEach { ov ->
+                overrideArray.put(JSONObject().apply {
+                    put("uuid", ov.uuid)
+                    put("studentKey", ov.studentKey)
+                    put("studentName", ov.studentName)
+                    put("customMonthlyAmount", ov.customMonthlyAmount)
+                    put("updatedAtMillis", ov.updatedAtMillis)
+                })
+            }
+            put("memberOverrides", overrideArray)
         }
         return root.toString(2)
     }
 
     /**
-     * Decodes both v1 (v2.0/v2.1 legacy .json) and v2 (v2.2+ with UUIDs and photo entries),
-     * safely tolerating unknown/future fields.
+     * Decodes v1 (v2.0/v2.1 .json), v2 (v2.2.0 .zip), and v3 (v2.3.0 with audit/trash/opname/lock/matrix),
+     * safely tolerating missing or future fields.
      */
     fun decodePayload(jsonString: String): KasBackupPayload {
         require(jsonString.isNotBlank()) { "File backup kosong." }
@@ -330,11 +446,15 @@ object BackupJsonCodec {
             val amount = obj.optLong("amount", 0L)
             if (title.isBlank() || amount <= 0L) continue
 
-            // Keep blank uuid empty if legacy backup didn't have one so legacy hash deduping triggers accurately.
             val uuid = obj.optString("uuid", "").trim()
             val receiptZipPath = obj.optString("receiptZipPath", "").trim()
             if (uuid.isNotBlank() && receiptZipPath.isNotBlank()) {
                 bundledPhotos[uuid] = receiptZipPath
+            }
+            val deletedAt = if (obj.has("deletedAt") && !obj.isNull("deletedAt")) {
+                obj.optLong("deletedAt", 0L).takeIf { it > 0L }
+            } else {
+                null
             }
 
             txList.add(
@@ -348,7 +468,8 @@ object BackupJsonCodec {
                     personName = obj.optString("personName", ""),
                     notes = obj.optString("notes", ""),
                     receiptUri = obj.optString("receiptUri", ""),
-                    uuid = uuid
+                    uuid = uuid,
+                    deletedAt = deletedAt
                 )
             )
         }
@@ -357,9 +478,7 @@ object BackupJsonCodec {
         val rosterArray = root.optJSONArray("studentRoster") ?: JSONArray()
         for (i in 0 until rosterArray.length()) {
             val name = rosterArray.optString(i, "").trim()
-            if (name.isNotBlank()) {
-                roster.add(name)
-            }
+            if (name.isNotBlank()) roster.add(name)
         }
 
         val reminderObj = root.optJSONObject("reminderSettings")
@@ -372,7 +491,8 @@ object BackupJsonCodec {
                 monthlyTargetAmount = reminderObj.optLong("monthlyTargetAmount", 10_000L).coerceAtLeast(1000L),
                 customNote = reminderObj.optString("customNote", "")
                     .takeIf { it.isNotBlank() }
-                    ?: "Mohon segera melunasi iuran kas kelas bulan ini."
+                    ?: "Mohon segera melunasi iuran kas kelas bulan ini.",
+                showWeek5 = reminderObj.optBoolean("showWeek5", false)
             )
         } else {
             ReminderSettings()
@@ -437,6 +557,126 @@ object BackupJsonCodec {
             )
         }
 
+        val auditList = mutableListOf<AuditLogEntity>()
+        val auditArray = root.optJSONArray("auditLogs") ?: JSONArray()
+        for (i in 0 until auditArray.length()) {
+            val obj = auditArray.optJSONObject(i) ?: continue
+            val uuid = obj.optString("uuid", "").trim().ifBlank { UUID.randomUUID().toString() }
+            auditList.add(
+                AuditLogEntity(
+                    uuid = uuid,
+                    timestampMillis = obj.optLong("timestampMillis", exportedAtMillis),
+                    entityType = obj.optString("entityType", "TRANSAKSI"),
+                    entityUuid = obj.optString("entityUuid", ""),
+                    action = AuditAction.fromString(obj.optString("action", "UBAH")).name,
+                    summary = obj.optString("summary", ""),
+                    beforeJson = obj.optString("beforeJson", ""),
+                    afterJson = obj.optString("afterJson", ""),
+                    reason = obj.optString("reason", "")
+                )
+            )
+        }
+
+        val opnameList = mutableListOf<CashOpnameEntity>()
+        val opnameArray = root.optJSONArray("cashOpnames") ?: JSONArray()
+        for (i in 0 until opnameArray.length()) {
+            val obj = opnameArray.optJSONObject(i) ?: continue
+            val uuid = obj.optString("uuid", "").trim().ifBlank { UUID.randomUUID().toString() }
+            opnameList.add(
+                CashOpnameEntity(
+                    uuid = uuid,
+                    opnameDateMillis = obj.optLong("opnameDateMillis", exportedAtMillis),
+                    createdAtMillis = obj.optLong("createdAtMillis", exportedAtMillis),
+                    countedAmount = obj.optLong("countedAmount", 0L),
+                    expectedAmount = obj.optLong("expectedAmount", 0L),
+                    differenceAmount = obj.optLong("differenceAmount", 0L),
+                    includeGoals = obj.optBoolean("includeGoals", true),
+                    goalsBalanceAtTime = obj.optLong("goalsBalanceAtTime", 0L),
+                    cashBalanceAtTime = obj.optLong("cashBalanceAtTime", 0L),
+                    denominationJson = obj.optString("denominationJson", ""),
+                    isManualTotal = obj.optBoolean("isManualTotal", false),
+                    notes = obj.optString("notes", "")
+                )
+            )
+        }
+
+        val bookLockObj = root.optJSONObject("bookLock")
+        val bookLock = if (bookLockObj != null) {
+            val lockDate = if (bookLockObj.has("lockDateMillis") && !bookLockObj.isNull("lockDateMillis")) {
+                bookLockObj.optLong("lockDateMillis", 0L).takeIf { it > 0L }
+            } else {
+                null
+            }
+            val lockedAt = if (bookLockObj.has("lockedAtMillis") && !bookLockObj.isNull("lockedAtMillis")) {
+                bookLockObj.optLong("lockedAtMillis", 0L).takeIf { it > 0L }
+            } else {
+                null
+            }
+            BookLockEntity(
+                id = 1,
+                lockDateMillis = lockDate,
+                lockedAtMillis = lockedAt,
+                lastReason = bookLockObj.optString("lastReason", ""),
+                updatedAtMillis = bookLockObj.optLong("updatedAtMillis", exportedAtMillis)
+            )
+        } else {
+            null
+        }
+
+        val holidayList = mutableListOf<MatrixHolidayEntity>()
+        val holidayArray = root.optJSONArray("matrixHolidays") ?: JSONArray()
+        for (i in 0 until holidayArray.length()) {
+            val obj = holidayArray.optJSONObject(i) ?: continue
+            val ym = obj.optString("yearMonth", "").trim()
+            val wk = obj.optInt("weekNumber", 0)
+            if (ym.isBlank() || wk !in 1..5) continue
+            holidayList.add(
+                MatrixHolidayEntity(
+                    uuid = obj.optString("uuid", "").trim().ifBlank { UUID.randomUUID().toString() },
+                    yearMonth = ym,
+                    weekNumber = wk,
+                    createdAtMillis = obj.optLong("createdAtMillis", exportedAtMillis)
+                )
+            )
+        }
+
+        val exemptionList = mutableListOf<MatrixExemptionEntity>()
+        val exemptionArray = root.optJSONArray("matrixExemptions") ?: JSONArray()
+        for (i in 0 until exemptionArray.length()) {
+            val obj = exemptionArray.optJSONObject(i) ?: continue
+            val sKey = obj.optString("studentKey", "").trim().lowercase()
+            val ym = obj.optString("yearMonth", "").trim()
+            if (sKey.isBlank() || ym.isBlank()) continue
+            exemptionList.add(
+                MatrixExemptionEntity(
+                    uuid = obj.optString("uuid", "").trim().ifBlank { UUID.randomUUID().toString() },
+                    studentKey = sKey,
+                    studentName = obj.optString("studentName", sKey),
+                    yearMonth = ym,
+                    reason = obj.optString("reason", ""),
+                    createdAtMillis = obj.optLong("createdAtMillis", exportedAtMillis)
+                )
+            )
+        }
+
+        val overrideList = mutableListOf<MemberDuesOverrideEntity>()
+        val overrideArray = root.optJSONArray("memberOverrides") ?: JSONArray()
+        for (i in 0 until overrideArray.length()) {
+            val obj = overrideArray.optJSONObject(i) ?: continue
+            val sKey = obj.optString("studentKey", "").trim().lowercase()
+            val amt = obj.optLong("customMonthlyAmount", 0L)
+            if (sKey.isBlank() || amt < 1_000L) continue
+            overrideList.add(
+                MemberDuesOverrideEntity(
+                    uuid = obj.optString("uuid", "").trim().ifBlank { UUID.randomUUID().toString() },
+                    studentKey = sKey,
+                    studentName = obj.optString("studentName", sKey),
+                    customMonthlyAmount = amt,
+                    updatedAtMillis = obj.optLong("updatedAtMillis", exportedAtMillis)
+                )
+            )
+        }
+
         return KasBackupPayload(
             schemaVersion = schemaVersion,
             exportedAtMillis = exportedAtMillis,
@@ -449,21 +689,19 @@ object BackupJsonCodec {
             goals = goalsList,
             goalContributions = contributionsList,
             bundledPhotoPathsByTxUuid = bundledPhotos,
-            dbSchemaVersion = dbSchemaVersion
+            dbSchemaVersion = dbSchemaVersion,
+            auditLogs = auditList,
+            cashOpnames = opnameList,
+            bookLock = bookLock,
+            matrixHolidays = holidayList,
+            matrixExemptions = exemptionList,
+            memberOverrides = overrideList
         )
     }
 
-    /**
-     * Idempotent merge deduplication key:
-     * - If entity has a non-blank UUID, dedupe directly by `uuid:<uuid>`
-     * - Otherwise (legacy backup without UUID), compute SHA-256 hash of:
-     *   tanggal + nominal + jenis + kategori + nama + catatan
-     */
     fun transactionDedupeKey(tx: TransactionEntity): String {
         val cleanUuid = tx.uuid.trim()
-        if (cleanUuid.isNotBlank()) {
-            return "uuid:$cleanUuid"
-        }
+        if (cleanUuid.isNotBlank()) return "uuid:$cleanUuid"
         return legacyTransactionHash(tx)
     }
 
@@ -496,6 +734,12 @@ object BackupJsonCodec {
         if (cleanUuid.isNotBlank()) return "uuid:$cleanUuid"
         return "legacy:$mappedGoalId|${c.contributorName.trim().lowercase()}|${c.amount}|${c.isWithdrawal}|${c.dateMillis / 1000L}"
     }
+
+    fun holidayDedupeKey(h: MatrixHolidayEntity): String = "${h.yearMonth.trim()}|${h.weekNumber}"
+
+    fun exemptionDedupeKey(e: MatrixExemptionEntity): String = "${e.studentKey.trim().lowercase()}|${e.yearMonth.trim()}"
+
+    fun overrideDedupeKey(o: MemberDuesOverrideEntity): String = o.studentKey.trim().lowercase()
 
     fun sha256Hex(bytes: ByteArray): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(bytes)

@@ -17,12 +17,14 @@
 -keep class com.example.backup.** { *; }
 -keepclassmembers class com.example.backup.** { *; }
 
-# Data, Room entities, enums & PDF/Receipt models
+# Data, Room entities, enums & PDF/Receipt/Audit models
 -keep class com.example.data.**Entity { *; }
 -keep class com.example.data.TransactionType { *; }
 -keep class com.example.data.KasCategory { *; }
 -keep class com.example.data.GoalPresetCategory { *; }
+-keep class com.example.data.AuditAction { *; }
 -keep class com.example.data.PdfSignatureData { *; }
+-keep class com.example.data.MonthlyPeriodSaldo { *; }
 
 # Reminder settings & summary models included in JSON backup/restore
 -keep class com.example.reminder.ReminderSettings { *; }
@@ -34,7 +36,7 @@
 -keepclassmembers @androidx.room.Entity class * { *; }
 -dontwarn androidx.room.paging.**
 
-# WorkManager Workers (DriveBackupWorker & KasReminderWorker)
+# WorkManager Workers (DriveBackupWorker, TrashPurgeWorker & KasReminderWorker)
 -keep class * extends androidx.work.ListenableWorker {
     public <init>(android.content.Context, androidx.work.WorkerParameters);
 }

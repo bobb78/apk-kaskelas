@@ -159,13 +159,17 @@ class ExtendedFeaturesTest {
         }
         assertEquals(1, insertedList.size)
 
-        txVm.deleteTransaction(insertedList.first())
+        var deleteDone = false
+        txVm.deleteTransaction(insertedList.first()) { _, _ -> deleteDone = true }
         val deleteDeadline = System.currentTimeMillis() + 5000L
         while (System.currentTimeMillis() < deleteDeadline) {
             ShadowLooper.idleMainLooper()
-            if (runBlocking { repository.allTransactions.first().isEmpty() }) break
+            if (deleteDone && runBlocking { repository.allTransactions.first().isEmpty() }) {
+                break
+            }
             Thread.sleep(20)
         }
+        assertTrue(deleteDone)
         assertTrue(runBlocking { repository.allTransactions.first().isEmpty() })
 
         var restoredItem: TransactionEntity? = null

@@ -24,6 +24,7 @@ import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Clear
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Search
@@ -31,6 +32,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -79,6 +81,8 @@ fun KasHistoryScreen(
     kasViewModel: KasViewModel? = null,
     onAddTransactionClick: () -> Unit = {},
     onTransactionClick: (TransactionEntity) -> Unit = {},
+    trashedCount: Int = 0,
+    onOpenTrashClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val allTransactions by (transactionViewModel?.transactions ?: kasViewModel!!.allTransactions)
@@ -91,6 +95,8 @@ fun KasHistoryScreen(
         .collectAsStateWithLifecycle()
     val searchQuery by (transactionViewModel?.searchQuery ?: kasViewModel!!.searchQuery)
         .collectAsStateWithLifecycle()
+    val vmTrashedList = kasViewModel?.trashedTransactions?.collectAsStateWithLifecycle()?.value
+    val effectiveTrashedCount = vmTrashedList?.size ?: trashedCount
 
     val filteredSummary = remember(filteredTransactions) {
         var income = 0L
@@ -127,6 +133,8 @@ fun KasHistoryScreen(
         },
         onAddTransactionClick = onAddTransactionClick,
         onTransactionClick = onTransactionClick,
+        trashedCount = effectiveTrashedCount,
+        onOpenTrashClick = onOpenTrashClick,
         modifier = modifier
     )
 }
@@ -145,6 +153,8 @@ fun KasHistoryContent(
     onResetFilters: () -> Unit,
     onAddTransactionClick: () -> Unit = {},
     onTransactionClick: (TransactionEntity) -> Unit = {},
+    trashedCount: Int = 0,
+    onOpenTrashClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val hasActiveFilter = searchQuery.isNotBlank() ||
@@ -286,6 +296,63 @@ fun KasHistoryContent(
                                 valueColor = Color(0xFFBAE6FD),
                                 modifier = Modifier.weight(1f)
                             )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 1b. Tong Sampah Quick Access Banner
+        if (onOpenTrashClick != null) {
+            item {
+                OutlinedCard(
+                    onClick = onOpenTrashClick,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("history_open_trash_button")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteSweep,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
+                                Text(
+                                    text = "Tong Sampah ($trashedCount item)",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Pulihkan atau hapus permanen • bersih otomatis 30 hari",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        FilledTonalButton(
+                            onClick = onOpenTrashClick,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("Buka", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }

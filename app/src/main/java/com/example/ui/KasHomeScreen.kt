@@ -93,9 +93,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.backup.DriveAuthOutcome
 import com.example.backup.DriveBackupManager
 import com.example.data.KasPdfExporter
+import com.example.data.KasRepository
 import com.example.data.ReceiptImageStorage
 import com.example.data.TransactionEntity
 import com.example.data.VisualRecapPosterGenerator
+import com.example.reminder.YearMonthKey
 import com.example.ui.components.AddEditTransactionSheet
 import com.example.ui.components.DigitalSignatureDialog
 import com.example.ui.components.PdfExportScope
@@ -108,6 +110,15 @@ import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+private enum class KasSecondaryScreen {
+    NONE,
+    GOALS,
+    AUDIT_LOG,
+    TRASH,
+    OPNAME,
+    BOOK_CLOSE
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -136,8 +147,22 @@ fun KasHomeScreen(
     val totalGoalsCollected by viewModel.totalGoalsCollected.collectAsStateWithLifecycle()
     val driveBackupSettings by viewModel.driveBackupSettings.collectAsStateWithLifecycle()
     val backupUiState by viewModel.backupUiState.collectAsStateWithLifecycle()
+    val bookLockState by viewModel.bookLockState.collectAsStateWithLifecycle()
+    val trashedTransactions by viewModel.trashedTransactions.collectAsStateWithLifecycle()
     val historicalPayerNames = remember(allTransactions) {
         viewModel.getHistoricalPayerNames(allTransactions)
+    }
+
+    LaunchedEffect(viewModel) {
+        viewModel.actionMessage.collect { msg ->
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    LaunchedEffect(transactionViewModel) {
+        transactionViewModel?.actionFeedback?.collect { msg ->
+            snackbarHostState.showSnackbar(msg)
+        }
     }
 
     val homeDriveConsentLauncher = rememberLauncherForActivityResult(
@@ -215,7 +240,7 @@ fun KasHomeScreen(
     var showAddSheet by remember { mutableStateOf(false) }
     var showQuickIuranSheet by remember { mutableStateOf(false) }
     var showShareSheet by remember { mutableStateOf(false) }
-    var showGoalsScreen by remember { mutableStateOf(false) }
+    var activeSecondary by remember { mutableStateOf(KasSecondaryScreen.NONE) }
     var showSignatureDialog by remember { mutableStateOf(false) }
     var isExportingPdf by remember { mutableStateOf(false) }
     var isExportingPoster by remember { mutableStateOf(false) }
@@ -231,9 +256,9 @@ fun KasHomeScreen(
         }
     }
 
-    BackHandler(enabled = showGoalsScreen || currentNavTab != 0) {
-        if (showGoalsScreen) {
-            showGoalsScreen = false
+    BackHandler(enabled = activeSecondary != KasSecondaryScreen.NONE || currentNavTab != 0) {
+        if (activeSecondary != KasSecondaryScreen.NONE) {
+            activeSecondary = KasSecondaryScreen.NONE
         } else {
             currentNavTab = 0
         }
@@ -278,6 +303,17 @@ fun KasHomeScreen(
         }
     }
 
+    val scopedPdfPeriodSaldo = remember(effectivePdfScope, allTransactions) {
+        if (effectivePdfScope == PdfExportScope.THIS_MONTH) {
+            viewModel.computeMonthlyPeriodSaldo(
+                allTransactions,
+                YearMonthKey.fromMillis(System.currentTimeMillis())
+            )
+        } else {
+            null
+        }
+    }
+
     LaunchedEffect(showShareSheet, scopedPdfSummary, unpaidSummary) {
         if (showShareSheet) {
             val bmp = withContext(Dispatchers.IO) {
@@ -311,7 +347,8 @@ fun KasHomeScreen(
                                 signatures = pdfSignatures,
                                 receiptBitmapLoader = { receiptPath ->
                                     ReceiptImageStorage.loadBitmap(context, receiptPath, 960)
-                                }
+                                },
+                                periodSaldo = scopedPdfPeriodSaldo
                             )
                         } ?: error("Gagal membuka berkas tujuan")
                     }.isSuccess
@@ -365,7 +402,8 @@ fun KasHomeScreen(
             paidPayers = scopedPdfPaidPayers,
             unpaidMembers = unpaidSummary.unpaidMembers,
             periodLabel = scopedPeriodLabel,
-            signatures = pdfSignatures
+            signatures = pdfSignatures,
+            periodSaldo = scopedPdfPeriodSaldo
         )
         showShareSheet = false
         if (!started) {
@@ -387,7 +425,8 @@ fun KasHomeScreen(
                         paidPayers = scopedPdfPaidPayers,
                         unpaidMembers = unpaidSummary.unpaidMembers,
                         periodLabel = scopedPeriodLabel,
-                        signatures = pdfSignatures
+                        signatures = pdfSignatures,
+                        periodSaldo = scopedPdfPeriodSaldo
                     )
                     val pdfUri = FileProvider.getUriForFile(
                         context,
@@ -526,12 +565,19 @@ fun KasHomeScreen(
                             Spacer(modifier = Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = if (showGoalsScreen) "Target Dana (Goals)" else when (currentNavTab) {
-                                        1 -> "Riwayat Transaksi"
-                                        2 -> "Laporan Kas Kelas"
-                                        3 -> "Anggota & Tagihan Kas"
-                                        4 -> "Backup & Pulihkan"
-                                        else -> "Buku Kas Kelas"
+                                    text = when (activeSecondary) {
+                                        KasSecondaryScreen.GOALS -> "Target Dana (Goals)"
+                                        KasSecondaryScreen.AUDIT_LOG -> "Riwayat Perubahan"
+                                        KasSecondaryScreen.TRASH -> "Tong Sampah"
+                                        KasSecondaryScreen.OPNAME -> "Opname Kas"
+                                        KasSecondaryScreen.BOOK_CLOSE -> "Tutup Buku"
+                                        KasSecondaryScreen.NONE -> when (currentNavTab) {
+                                            1 -> "Riwayat Transaksi"
+                                            2 -> "Laporan Kas Kelas"
+                                            3 -> "Anggota & Tagihan Kas"
+                                            4 -> "Backup & Pulihkan"
+                                            else -> "Buku Kas Kelas"
+                                        }
                                     },
                                     style = MaterialTheme.typography.headlineSmall.copy(
                                         fontWeight = FontWeight.Bold,
@@ -542,12 +588,19 @@ fun KasHomeScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = if (showGoalsScreen) "Dana Khusus di Luar Kas Harian" else when (currentNavTab) {
-                                        1 -> "Filter Kategori, Jenis & Tanggal"
-                                        2 -> "Visualisasi Tren & Kategori"
-                                        3 -> "Pantau Iuran & Kirim Tagihan WA"
-                                        4 -> "Cadangkan & Pulihkan Data Room DB"
-                                        else -> todayFormatted
+                                    text = when (activeSecondary) {
+                                        KasSecondaryScreen.GOALS -> "Dana Khusus di Luar Kas Harian"
+                                        KasSecondaryScreen.AUDIT_LOG -> "Log Audit Permanen Semua Perubahan"
+                                        KasSecondaryScreen.TRASH -> "Pulihkan atau Hapus Permanen (30 Hari)"
+                                        KasSecondaryScreen.OPNAME -> "Hitung Fisik Pecahan Uang vs Sistem"
+                                        KasSecondaryScreen.BOOK_CLOSE -> "Kunci Periode & Saldo Awal/Akhir"
+                                        KasSecondaryScreen.NONE -> when (currentNavTab) {
+                                            1 -> "Filter Kategori, Jenis & Tanggal"
+                                            2 -> "Visualisasi Tren, Audit & Opname"
+                                            3 -> "Pantau Iuran & Kirim Tagihan WA"
+                                            4 -> "Cadangkan & Pulihkan Data Room DB"
+                                            else -> todayFormatted
+                                        }
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -563,7 +616,7 @@ fun KasHomeScreen(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (currentNavTab == 0 && !showGoalsScreen) {
+                            if (currentNavTab == 0 && activeSecondary == KasSecondaryScreen.NONE) {
                                 FilledTonalIconButton(
                                     onClick = {
                                         showSearchField = !showSearchField
@@ -592,9 +645,9 @@ fun KasHomeScreen(
                                 }
                             }
 
-                            if (!showGoalsScreen) {
+                            if (activeSecondary == KasSecondaryScreen.NONE) {
                                 FilledTonalIconButton(
-                                    onClick = { showGoalsScreen = true },
+                                    onClick = { activeSecondary = KasSecondaryScreen.GOALS },
                                     colors = IconButtonDefaults.filledTonalIconButtonColors(
                                         containerColor = if (allGoals.isNotEmpty()) {
                                             MaterialTheme.colorScheme.primaryContainer
@@ -656,7 +709,7 @@ fun KasHomeScreen(
 
                     // Expandable Search Field
                     AnimatedVisibility(
-                        visible = showSearchField && currentNavTab == 0 && !showGoalsScreen,
+                        visible = showSearchField && currentNavTab == 0 && activeSecondary == KasSecondaryScreen.NONE,
                         enter = slideInVertically() + fadeIn(),
                         exit = slideOutVertically() + fadeOut()
                     ) {
@@ -723,44 +776,46 @@ fun KasHomeScreen(
                     unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
+                val isHomeSelected = currentNavTab == 0 && activeSecondary == KasSecondaryScreen.NONE
                 NavigationBarItem(
-                    selected = currentNavTab == 0 && !showGoalsScreen,
+                    selected = isHomeSelected,
                     onClick = {
-                        showGoalsScreen = false
+                        activeSecondary = KasSecondaryScreen.NONE
                         currentNavTab = 0
                     },
                     icon = {
                         Icon(
-                            imageVector = if (currentNavTab == 0 && !showGoalsScreen) Icons.Filled.Home else Icons.Outlined.Home,
+                            imageVector = if (isHomeSelected) Icons.Filled.Home else Icons.Outlined.Home,
                             contentDescription = "Beranda"
                         )
                     },
                     label = {
                         Text(
                             "Beranda",
-                            fontWeight = if (currentNavTab == 0 && !showGoalsScreen) FontWeight.Bold else FontWeight.Medium
+                            fontWeight = if (isHomeSelected) FontWeight.Bold else FontWeight.Medium
                         )
                     },
                     colors = navItemColors,
                     modifier = Modifier.testTag("nav_tab_home")
                 )
 
+                val isHistorySelected = currentNavTab == 1 && activeSecondary == KasSecondaryScreen.NONE
                 NavigationBarItem(
-                    selected = currentNavTab == 1 && !showGoalsScreen,
+                    selected = isHistorySelected,
                     onClick = {
-                        showGoalsScreen = false
+                        activeSecondary = KasSecondaryScreen.NONE
                         currentNavTab = 1
                     },
                     icon = {
                         Icon(
-                            imageVector = if (currentNavTab == 1 && !showGoalsScreen) Icons.Filled.History else Icons.Outlined.History,
+                            imageVector = if (isHistorySelected) Icons.Filled.History else Icons.Outlined.History,
                             contentDescription = "Riwayat"
                         )
                     },
                     label = {
                         Text(
                             "Riwayat",
-                            fontWeight = if (currentNavTab == 1 && !showGoalsScreen) FontWeight.Bold else FontWeight.Medium,
+                            fontWeight = if (isHistorySelected) FontWeight.Bold else FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -769,22 +824,23 @@ fun KasHomeScreen(
                     modifier = Modifier.testTag("nav_tab_history")
                 )
 
+                val isReportSelected = currentNavTab == 2 && activeSecondary == KasSecondaryScreen.NONE
                 NavigationBarItem(
-                    selected = currentNavTab == 2 && !showGoalsScreen,
+                    selected = isReportSelected,
                     onClick = {
-                        showGoalsScreen = false
+                        activeSecondary = KasSecondaryScreen.NONE
                         currentNavTab = 2
                     },
                     icon = {
                         Icon(
-                            imageVector = if (currentNavTab == 2 && !showGoalsScreen) Icons.Filled.Leaderboard else Icons.Outlined.Leaderboard,
+                            imageVector = if (isReportSelected) Icons.Filled.Leaderboard else Icons.Outlined.Leaderboard,
                             contentDescription = "Laporan"
                         )
                     },
                     label = {
                         Text(
                             "Laporan",
-                            fontWeight = if (currentNavTab == 2 && !showGoalsScreen) FontWeight.Bold else FontWeight.Medium,
+                            fontWeight = if (isReportSelected) FontWeight.Bold else FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -794,10 +850,11 @@ fun KasHomeScreen(
                 )
 
                 val unpaidCount = unpaidSummary.unpaidMembers.size
+                val isReminderSelected = currentNavTab == 3 && activeSecondary == KasSecondaryScreen.NONE
                 NavigationBarItem(
-                    selected = currentNavTab == 3 && !showGoalsScreen,
+                    selected = isReminderSelected,
                     onClick = {
-                        showGoalsScreen = false
+                        activeSecondary = KasSecondaryScreen.NONE
                         currentNavTab = 3
                     },
                     icon = {
@@ -810,13 +867,13 @@ fun KasHomeScreen(
                                     }
                                 ) {
                                     Icon(
-                                        imageVector = if (currentNavTab == 3 && !showGoalsScreen) Icons.Filled.Group else Icons.Outlined.Group,
+                                        imageVector = if (isReminderSelected) Icons.Filled.Group else Icons.Outlined.Group,
                                         contentDescription = "Anggota"
                                     )
                                 }
                             } else {
                                 Icon(
-                                    imageVector = if (currentNavTab == 3 && !showGoalsScreen) Icons.Filled.Group else Icons.Outlined.Group,
+                                    imageVector = if (isReminderSelected) Icons.Filled.Group else Icons.Outlined.Group,
                                     contentDescription = "Anggota"
                                 )
                             }
@@ -824,7 +881,7 @@ fun KasHomeScreen(
                         label = {
                             Text(
                                 "Anggota",
-                                fontWeight = if (currentNavTab == 3 && !showGoalsScreen) FontWeight.Bold else FontWeight.Medium,
+                                fontWeight = if (isReminderSelected) FontWeight.Bold else FontWeight.Medium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -833,22 +890,23 @@ fun KasHomeScreen(
                     modifier = Modifier.testTag("nav_tab_reminder")
                 )
 
+                val isBackupSelected = currentNavTab == 4 && activeSecondary == KasSecondaryScreen.NONE
                 NavigationBarItem(
-                    selected = currentNavTab == 4 && !showGoalsScreen,
+                    selected = isBackupSelected,
                     onClick = {
-                        showGoalsScreen = false
+                        activeSecondary = KasSecondaryScreen.NONE
                         currentNavTab = 4
                     },
                     icon = {
                         Icon(
-                            imageVector = if (currentNavTab == 4 && !showGoalsScreen) Icons.Filled.CloudDone else Icons.Outlined.CloudUpload,
+                            imageVector = if (isBackupSelected) Icons.Filled.CloudDone else Icons.Outlined.CloudUpload,
                             contentDescription = "Backup"
                         )
                     },
                     label = {
                         Text(
                             "Backup",
-                            fontWeight = if (currentNavTab == 4 && !showGoalsScreen) FontWeight.Bold else FontWeight.Medium,
+                            fontWeight = if (isBackupSelected) FontWeight.Bold else FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -859,7 +917,7 @@ fun KasHomeScreen(
             }
         },
         floatingActionButton = {
-            if (!showGoalsScreen && currentNavTab <= 2) {
+            if (activeSecondary == KasSecondaryScreen.NONE && currentNavTab <= 2) {
                 ExtendedFloatingActionButton(
                     onClick = {
                         transactionToEdit = null
@@ -891,60 +949,11 @@ fun KasHomeScreen(
                 .padding(innerPadding),
             contentAlignment = Alignment.TopCenter
         ) {
-            if (showGoalsScreen) {
-                KasGoalsScreen(
-                    viewModel = viewModel,
-                    onNavigateBack = { showGoalsScreen = false },
-                    onShowMessage = { msg ->
-                        scope.launch { snackbarHostState.showSnackbar(msg) }
-                    },
-                    modifier = Modifier.widthIn(max = 680.dp)
-                )
-            } else when (currentNavTab) {
-                1 -> {
-                    KasHistoryScreen(
-                        transactionViewModel = transactionViewModel,
-                        kasViewModel = viewModel,
-                        onAddTransactionClick = {
-                            transactionToEdit = null
-                            showAddSheet = true
-                        },
-                        onTransactionClick = { selectedTransactionForDetail = it }
-                    )
-                }
-
-                2 -> {
-                    KasReportScreen(
+            when (activeSecondary) {
+                KasSecondaryScreen.GOALS -> {
+                    KasGoalsScreen(
                         viewModel = viewModel,
-                        onNavigateBack = { currentNavTab = 0 },
-                        onSelectTransaction = { selectedTransactionForDetail = it },
-                        onShareReport = shareReport,
-                        pdfSignatures = pdfSignatures,
-                        onOpenSignatureDialog = { showSignatureDialog = true },
-                        onSharePosterPng = sharePosterPng,
-                        modifier = Modifier.widthIn(max = 680.dp)
-                    )
-                }
-
-                3 -> {
-                    KasReminderScreen(
-                        viewModel = viewModel,
-                        onShowMessage = { msg ->
-                            scope.launch { snackbarHostState.showSnackbar(msg) }
-                        },
-                        onCopyReminderText = { text ->
-                            copyToClipboard(text, "Pesan pengingat iuran berhasil disalin!")
-                        },
-                        onShareReminderText = { text ->
-                            launchExternalShare("Kirim Pengingat Iuran Kas", text)
-                        },
-                        modifier = Modifier.widthIn(max = 680.dp)
-                    )
-                }
-
-                4 -> {
-                    KasBackupScreen(
-                        viewModel = viewModel,
+                        onNavigateBack = { activeSecondary = KasSecondaryScreen.NONE },
                         onShowMessage = { msg ->
                             scope.launch { snackbarHostState.showSnackbar(msg) }
                         },
@@ -952,58 +961,157 @@ fun KasHomeScreen(
                     )
                 }
 
-                else -> {
-                    if (transactionViewModel != null) {
-                        MainDashboardScreen(
+                KasSecondaryScreen.AUDIT_LOG -> {
+                    KasAuditLogScreen(
+                        viewModel = viewModel,
+                        onNavigateBack = { activeSecondary = KasSecondaryScreen.NONE },
+                        modifier = Modifier.widthIn(max = 680.dp)
+                    )
+                }
+
+                KasSecondaryScreen.TRASH -> {
+                    KasTrashScreen(
+                        viewModel = viewModel,
+                        onNavigateBack = { activeSecondary = KasSecondaryScreen.NONE },
+                        onShowMessage = { msg ->
+                            scope.launch { snackbarHostState.showSnackbar(msg) }
+                        },
+                        modifier = Modifier.widthIn(max = 680.dp)
+                    )
+                }
+
+                KasSecondaryScreen.OPNAME -> {
+                    KasOpnameScreen(
+                        viewModel = viewModel,
+                        onNavigateBack = { activeSecondary = KasSecondaryScreen.NONE },
+                        onShowMessage = { msg ->
+                            scope.launch { snackbarHostState.showSnackbar(msg) }
+                        },
+                        modifier = Modifier.widthIn(max = 680.dp)
+                    )
+                }
+
+                KasSecondaryScreen.BOOK_CLOSE -> {
+                    KasBookCloseScreen(
+                        viewModel = viewModel,
+                        onNavigateBack = { activeSecondary = KasSecondaryScreen.NONE },
+                        onShowMessage = { msg ->
+                            scope.launch { snackbarHostState.showSnackbar(msg) }
+                        },
+                        modifier = Modifier.widthIn(max = 680.dp)
+                    )
+                }
+
+                KasSecondaryScreen.NONE -> when (currentNavTab) {
+                    1 -> {
+                        KasHistoryScreen(
                             transactionViewModel = transactionViewModel,
-                            monthlyTrendPoints = analyticsData.monthlyTrendPoints,
-                            goalsCount = allGoals.size,
-                            goalsCollectedAmount = totalGoalsCollected,
-                            onQuickIuranClick = { showQuickIuranSheet = true },
-                            onOpenHistoryClick = { currentNavTab = 1 },
-                            onOpenReportsClick = { currentNavTab = 2 },
-                            onOpenGoalsClick = { showGoalsScreen = true },
-                            onOpenMatrixClick = { currentNavTab = 3 },
-                            onExportPdfClick = shareReport,
+                            kasViewModel = viewModel,
                             onAddTransactionClick = {
                                 transactionToEdit = null
                                 showAddSheet = true
                             },
                             onTransactionClick = { selectedTransactionForDetail = it },
-                            driveBackupSettings = driveBackupSettings,
-                            isBackupBusy = backupUiState.isBusy,
-                            onBackupNowClick = triggerHomeBackupNow,
-                            onOpenBackupClick = { currentNavTab = 4 }
+                            trashedCount = trashedTransactions.size,
+                            onOpenTrashClick = { activeSecondary = KasSecondaryScreen.TRASH }
                         )
-                    } else {
-                        MainDashboardContent(
-                            summary = summary,
-                            transactions = transactions,
-                            currentFilterType = currentFilterType,
-                            selectedCategoryFilter = selectedCategoryFilter,
-                            hasActiveFilter = hasActiveFilter,
-                            monthlyTrendPoints = analyticsData.monthlyTrendPoints,
-                            goalsCount = allGoals.size,
-                            goalsCollectedAmount = totalGoalsCollected,
-                            onFilterTypeChange = { viewModel.setFilterType(it) },
-                            onCategoryFilterChange = { viewModel.setCategoryFilter(it) },
-                            onResetFilters = { viewModel.resetFilters() },
-                            onQuickIuranClick = { showQuickIuranSheet = true },
-                            onOpenHistoryClick = { currentNavTab = 1 },
-                            onOpenReportsClick = { currentNavTab = 2 },
-                            onOpenGoalsClick = { showGoalsScreen = true },
-                            onOpenMatrixClick = { currentNavTab = 3 },
-                            onExportPdfClick = shareReport,
-                            onAddTransactionClick = {
-                                transactionToEdit = null
-                                showAddSheet = true
+                    }
+
+                    2 -> {
+                        KasReportScreen(
+                            viewModel = viewModel,
+                            onNavigateBack = { currentNavTab = 0 },
+                            onSelectTransaction = { selectedTransactionForDetail = it },
+                            onShareReport = shareReport,
+                            pdfSignatures = pdfSignatures,
+                            onOpenSignatureDialog = { showSignatureDialog = true },
+                            onSharePosterPng = sharePosterPng,
+                            onOpenAuditLogClick = { activeSecondary = KasSecondaryScreen.AUDIT_LOG },
+                            onOpenOpnameClick = { activeSecondary = KasSecondaryScreen.OPNAME },
+                            onOpenBookCloseClick = { activeSecondary = KasSecondaryScreen.BOOK_CLOSE },
+                            modifier = Modifier.widthIn(max = 680.dp)
+                        )
+                    }
+
+                    3 -> {
+                        KasReminderScreen(
+                            viewModel = viewModel,
+                            onShowMessage = { msg ->
+                                scope.launch { snackbarHostState.showSnackbar(msg) }
                             },
-                            onTransactionClick = { selectedTransactionForDetail = it },
-                            driveBackupSettings = driveBackupSettings,
-                            isBackupBusy = backupUiState.isBusy,
-                            onBackupNowClick = triggerHomeBackupNow,
-                            onOpenBackupClick = { currentNavTab = 4 }
+                            onCopyReminderText = { text ->
+                                copyToClipboard(text, "Pesan pengingat iuran berhasil disalin!")
+                            },
+                            onShareReminderText = { text ->
+                                launchExternalShare("Kirim Pengingat Iuran Kas", text)
+                            },
+                            modifier = Modifier.widthIn(max = 680.dp)
                         )
+                    }
+
+                    4 -> {
+                        KasBackupScreen(
+                            viewModel = viewModel,
+                            onShowMessage = { msg ->
+                                scope.launch { snackbarHostState.showSnackbar(msg) }
+                            },
+                            modifier = Modifier.widthIn(max = 680.dp)
+                        )
+                    }
+
+                    else -> {
+                        if (transactionViewModel != null) {
+                            MainDashboardScreen(
+                                transactionViewModel = transactionViewModel,
+                                monthlyTrendPoints = analyticsData.monthlyTrendPoints,
+                                goalsCount = allGoals.size,
+                                goalsCollectedAmount = totalGoalsCollected,
+                                onQuickIuranClick = { showQuickIuranSheet = true },
+                                onOpenHistoryClick = { currentNavTab = 1 },
+                                onOpenReportsClick = { currentNavTab = 2 },
+                                onOpenGoalsClick = { activeSecondary = KasSecondaryScreen.GOALS },
+                                onOpenMatrixClick = { currentNavTab = 3 },
+                                onExportPdfClick = shareReport,
+                                onAddTransactionClick = {
+                                    transactionToEdit = null
+                                    showAddSheet = true
+                                },
+                                onTransactionClick = { selectedTransactionForDetail = it },
+                                driveBackupSettings = driveBackupSettings,
+                                isBackupBusy = backupUiState.isBusy,
+                                onBackupNowClick = triggerHomeBackupNow,
+                                onOpenBackupClick = { currentNavTab = 4 }
+                            )
+                        } else {
+                            MainDashboardContent(
+                                summary = summary,
+                                transactions = transactions,
+                                currentFilterType = currentFilterType,
+                                selectedCategoryFilter = selectedCategoryFilter,
+                                hasActiveFilter = hasActiveFilter,
+                                monthlyTrendPoints = analyticsData.monthlyTrendPoints,
+                                goalsCount = allGoals.size,
+                                goalsCollectedAmount = totalGoalsCollected,
+                                onFilterTypeChange = { viewModel.setFilterType(it) },
+                                onCategoryFilterChange = { viewModel.setCategoryFilter(it) },
+                                onResetFilters = { viewModel.resetFilters() },
+                                onQuickIuranClick = { showQuickIuranSheet = true },
+                                onOpenHistoryClick = { currentNavTab = 1 },
+                                onOpenReportsClick = { currentNavTab = 2 },
+                                onOpenGoalsClick = { activeSecondary = KasSecondaryScreen.GOALS },
+                                onOpenMatrixClick = { currentNavTab = 3 },
+                                onExportPdfClick = shareReport,
+                                onAddTransactionClick = {
+                                    transactionToEdit = null
+                                    showAddSheet = true
+                                },
+                                onTransactionClick = { selectedTransactionForDetail = it },
+                                driveBackupSettings = driveBackupSettings,
+                                isBackupBusy = backupUiState.isBusy,
+                                onBackupNowClick = triggerHomeBackupNow,
+                                onOpenBackupClick = { currentNavTab = 4 }
+                            )
+                        }
                     }
                 }
             }
@@ -1012,14 +1120,23 @@ fun KasHomeScreen(
 
     // Modal BottomSheet for Add / Edit
     if (showAddSheet || transactionToEdit != null) {
+        val activeLockEnd = bookLockState?.takeIf { it.isLocked }?.lockDateMillis?.let {
+            KasRepository.normalizeEndOfDayMillis(it)
+        }
         AddEditTransactionSheet(
             sheetState = addSheetState,
             initialTransaction = transactionToEdit,
+            lockedUntilMillis = activeLockEnd,
             onDismiss = {
                 showAddSheet = false
                 transactionToEdit = null
             },
             onSaveWithReceipt = { type, title, amount, category, dateMillis, personName, notes, receiptUri ->
+                val resultCallback: (Boolean, String) -> Unit = { _, msg ->
+                    scope.launch {
+                        snackbarHostState.showSnackbar(msg)
+                    }
+                }
                 if (transactionToEdit != null) {
                     val updated = transactionToEdit!!.copy(
                         type = type.name,
@@ -1031,10 +1148,8 @@ fun KasHomeScreen(
                         notes = notes,
                         receiptUri = receiptUri
                     )
-                    transactionViewModel?.updateTransaction(updated) ?: viewModel.updateTransaction(updated)
-                    scope.launch {
-                        snackbarHostState.showSnackbar("Transaksi berhasil diperbarui")
-                    }
+                    transactionViewModel?.updateTransaction(updated, onResult = resultCallback)
+                        ?: viewModel.updateTransaction(updated, onResult = resultCallback)
                 } else {
                     if (transactionViewModel != null) {
                         transactionViewModel.addTransaction(
@@ -1045,7 +1160,8 @@ fun KasHomeScreen(
                             dateMillis = dateMillis,
                             personName = personName,
                             notes = notes,
-                            receiptUri = receiptUri
+                            receiptUri = receiptUri,
+                            onResult = resultCallback
                         )
                     } else {
                         viewModel.addTransaction(
@@ -1056,11 +1172,9 @@ fun KasHomeScreen(
                             dateMillis = dateMillis,
                             personName = personName,
                             notes = notes,
-                            receiptUri = receiptUri
+                            receiptUri = receiptUri,
+                            onResult = resultCallback
                         )
-                    }
-                    scope.launch {
-                        snackbarHostState.showSnackbar("Transaksi berhasil dicatat!")
                     }
                 }
                 showAddSheet = false
@@ -1084,11 +1198,12 @@ fun KasHomeScreen(
                     studentNames = students,
                     weekTitle = weekTitle,
                     notes = notes
-                )
-                showQuickIuranSheet = false
-                scope.launch {
-                    snackbarHostState.showSnackbar("${students.size} iuran siswa berhasil dicatat!")
+                ) { _, msg ->
+                    scope.launch {
+                        snackbarHostState.showSnackbar(msg)
+                    }
                 }
+                showQuickIuranSheet = false
             }
         )
     }
@@ -1154,7 +1269,7 @@ fun KasHomeScreen(
         )
     }
 
-    // Transaction Detail Dialog with Undo Delete Snackbar
+    // Transaction Detail Dialog with Soft Delete & Undo Snackbar
     if (selectedTransactionForDetail != null) {
         TransactionDetailDialog(
             transaction = selectedTransactionForDetail!!,
@@ -1166,29 +1281,36 @@ fun KasHomeScreen(
             onDelete = {
                 val toDelete = selectedTransactionForDetail
                 if (toDelete != null) {
-                    transactionViewModel?.deleteTransaction(toDelete) ?: viewModel.deleteTransaction(toDelete)
-                    scope.launch {
-                        val result = snackbarHostState.showSnackbar(
-                            message = "Transaksi \"${toDelete.title}\" dihapus",
-                            actionLabel = "Batalkan",
-                            duration = SnackbarDuration.Long
-                        )
-                        if (result == SnackbarResult.ActionPerformed) {
-                            if (transactionViewModel != null) {
-                                transactionViewModel.undoLastDelete { restored ->
-                                    scope.launch {
-                                        snackbarHostState.showSnackbar("Transaksi \"${restored.title}\" dipulihkan!")
+                    val onDeleteDone: (Boolean, String) -> Unit = { ok, msg ->
+                        scope.launch {
+                            if (ok) {
+                                val result = snackbarHostState.showSnackbar(
+                                    message = msg,
+                                    actionLabel = "Batalkan",
+                                    duration = SnackbarDuration.Long
+                                )
+                                if (result == SnackbarResult.ActionPerformed) {
+                                    if (transactionViewModel != null) {
+                                        transactionViewModel.undoLastDelete { restored ->
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar("Transaksi \"${restored.title}\" dipulihkan!")
+                                            }
+                                        }
+                                    } else {
+                                        viewModel.undoLastDelete { restored ->
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar("Transaksi \"${restored.title}\" dipulihkan!")
+                                            }
+                                        }
                                     }
                                 }
                             } else {
-                                viewModel.undoLastDelete { restored ->
-                                    scope.launch {
-                                        snackbarHostState.showSnackbar("Transaksi \"${restored.title}\" dipulihkan!")
-                                    }
-                                }
+                                snackbarHostState.showSnackbar(msg)
                             }
                         }
                     }
+                    transactionViewModel?.deleteTransaction(toDelete, onResult = onDeleteDone)
+                        ?: viewModel.deleteTransaction(toDelete, onResult = onDeleteDone)
                 }
                 selectedTransactionForDetail = null
             }

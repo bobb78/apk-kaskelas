@@ -14,6 +14,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.backup.TrashPurgeWorker
 import com.example.data.DatabaseInitState
 import com.example.data.DatabaseSafetyManager
 import com.example.ui.DatabaseRecoveryScreen
@@ -30,6 +31,9 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val initialDbState = DatabaseSafetyManager.ensureDatabaseHealthy(this)
+        if (initialDbState is DatabaseInitState.Ready) {
+            TrashPurgeWorker.scheduleDailyTrashPurge(this)
+        }
         val themePrefs = getSharedPreferences("kas_theme_prefs", Context.MODE_PRIVATE)
         val initialDark = themePrefs.getBoolean("is_dark_theme", false)
 

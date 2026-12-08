@@ -16,7 +16,8 @@ data class ReminderSettings(
     val hour: Int = 8,
     val minute: Int = 0,
     val monthlyTargetAmount: Long = 10_000L,
-    val customNote: String = "Mohon segera melunasi iuran kas kelas bulan ini."
+    val customNote: String = "Mohon segera melunasi iuran kas kelas bulan ini.",
+    val showWeek5: Boolean = false
 )
 
 @Keep
@@ -39,6 +40,7 @@ object KasReminderManager {
     private const val KEY_MINUTE = "reminder_minute"
     private const val KEY_TARGET_AMOUNT = "reminder_target_amount"
     private const val KEY_CUSTOM_NOTE = "reminder_custom_note"
+    private const val KEY_SHOW_WEEK_5 = "reminder_show_week_5"
 
     private val idLocale: Locale = Locale.forLanguageTag("id-ID")
 
@@ -315,7 +317,8 @@ object KasReminderManager {
             monthlyTargetAmount = prefs.getLong(KEY_TARGET_AMOUNT, 10_000L).coerceAtLeast(1000L),
             customNote = prefs.getString(KEY_CUSTOM_NOTE, null)
                 ?.takeIf { it.isNotBlank() }
-                ?: "Mohon segera melunasi iuran kas kelas bulan ini."
+                ?: "Mohon segera melunasi iuran kas kelas bulan ini.",
+            showWeek5 = prefs.getBoolean(KEY_SHOW_WEEK_5, false)
         )
     }
 
@@ -328,6 +331,7 @@ object KasReminderManager {
             .putInt(KEY_MINUTE, settings.minute.coerceIn(0, 59))
             .putLong(KEY_TARGET_AMOUNT, settings.monthlyTargetAmount.coerceAtLeast(1000L))
             .putString(KEY_CUSTOM_NOTE, settings.customNote.trim())
+            .putBoolean(KEY_SHOW_WEEK_5, settings.showWeek5)
             .apply()
     }
 

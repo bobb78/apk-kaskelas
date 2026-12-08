@@ -96,6 +96,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.example.data.KasCategory
+import com.example.data.KasRepository
 import com.example.data.ReceiptImageStorage
 import com.example.data.TransactionEntity
 import com.example.data.TransactionType
@@ -119,6 +120,7 @@ import java.util.TimeZone
 fun AddEditTransactionSheet(
     sheetState: SheetState,
     initialTransaction: TransactionEntity? = null,
+    lockedUntilMillis: Long? = null,
     onDismiss: () -> Unit,
     onSave: (
         type: TransactionType,
@@ -148,6 +150,7 @@ fun AddEditTransactionSheet(
     ) {
         AddTransactionFormContent(
             initialTransaction = initialTransaction,
+            lockedUntilMillis = lockedUntilMillis,
             showHeader = true,
             onDismiss = onDismiss,
             onSave = onSave,
@@ -167,6 +170,7 @@ fun AddEditTransactionSheet(
 @Composable
 fun AddTransactionScreen(
     initialTransaction: TransactionEntity? = null,
+    lockedUntilMillis: Long? = null,
     onNavigateBack: () -> Unit,
     onSave: (
         type: TransactionType,
@@ -208,6 +212,7 @@ fun AddTransactionScreen(
     ) { innerPadding ->
         AddTransactionFormContent(
             initialTransaction = initialTransaction,
+            lockedUntilMillis = lockedUntilMillis,
             showHeader = false,
             onDismiss = onNavigateBack,
             onSave = onSave,
@@ -223,6 +228,7 @@ fun AddTransactionScreen(
 @Composable
 fun AddTransactionFormContent(
     initialTransaction: TransactionEntity? = null,
+    lockedUntilMillis: Long? = null,
     showHeader: Boolean = true,
     onDismiss: () -> Unit = {},
     onSave: (
@@ -806,6 +812,29 @@ fun AddTransactionFormContent(
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                )
+            }
+        }
+
+        val isDateLocked = lockedUntilMillis != null && (
+            selectedDateMillis <= lockedUntilMillis ||
+                (initialTransaction != null && initialTransaction.dateMillis <= lockedUntilMillis)
+            )
+        if (isDateLocked && lockedUntilMillis != null) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Surface(
+                color = MaterialTheme.colorScheme.errorContainer,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("form_book_lock_warning")
+            ) {
+                Text(
+                    text = "Periode dikunci s.d. ${KasRepository.formatLockDate(lockedUntilMillis)}. Pilih tanggal setelah tanggal kunci atau buka kunci terlebih dahulu di Laporan > Tutup Buku.",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.padding(10.dp)
                 )
             }
         }

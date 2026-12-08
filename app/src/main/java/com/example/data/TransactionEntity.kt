@@ -37,13 +37,16 @@ enum class KasCategory(val displayName: String, val iconName: String, val defaul
     KONSUMSI("Konsumsi & Snack", "restaurant", TransactionType.PENGELUARAN),
     SOSIAL("Dana Sosial / Jenguk", "favorite", TransactionType.PENGELUARAN),
     DEKORASI("Dekorasi & Mading", "brush", TransactionType.PENGELUARAN),
-    PENGELUARAN_LAIN("Pengeluaran Lainnya", "remove_circle", TransactionType.PENGELUARAN);
+    PENGELUARAN_LAIN("Pengeluaran Lainnya", "remove_circle", TransactionType.PENGELUARAN),
+    PENYESUAIAN_OPNAME("Penyesuaian Opname", "tune", TransactionType.PENGELUARAN);
 
     companion object {
         fun entriesFor(type: TransactionType?): List<KasCategory> {
             return when (type) {
                 null -> entries
-                TransactionType.PEMASUKAN -> entries.filter { it.defaultType == TransactionType.PEMASUKAN }
+                TransactionType.PEMASUKAN -> entries.filter {
+                    it.defaultType == TransactionType.PEMASUKAN || it == PENYESUAIAN_OPNAME
+                }
                 TransactionType.PENGELUARAN -> entries.filter { it.defaultType == TransactionType.PENGELUARAN }
             }
         }
@@ -59,6 +62,7 @@ enum class KasCategory(val displayName: String, val iconName: String, val defaul
                     trimmed.equals("Spidol & Alat Tulis", ignoreCase = true) -> ATK_KELAS
                     trimmed.equals("Sapu & Kebersihan", ignoreCase = true) -> KEBERSIHAN
                     trimmed.equals("Jenguk Teman / Sosial", ignoreCase = true) -> SOSIAL
+                    trimmed.equals("Penyesuaian Opname", ignoreCase = true) -> PENYESUAIAN_OPNAME
                     else -> PEMASUKAN_LAIN
                 }
         }
@@ -82,10 +86,15 @@ data class TransactionEntity(
     val notes: String = "",
     val receiptUri: String = "", // Path internal foto bukti nota / struk
     @ColumnInfo(defaultValue = "''")
-    val uuid: String = UUID.randomUUID().toString()
+    val uuid: String = UUID.randomUUID().toString(),
+    @ColumnInfo(defaultValue = "NULL")
+    val deletedAt: Long? = null
 ) {
     val isIncome: Boolean
         get() = type.equals(TransactionType.PEMASUKAN.name, ignoreCase = true)
+
+    val isDeleted: Boolean
+        get() = deletedAt != null
 
     val transactionType: TransactionType
         get() = if (isIncome) TransactionType.PEMASUKAN else TransactionType.PENGELUARAN

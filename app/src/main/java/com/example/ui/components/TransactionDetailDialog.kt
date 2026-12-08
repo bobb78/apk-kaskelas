@@ -108,7 +108,7 @@ fun TransactionDetailDialog(
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
             title = { Text("Hapus Transaksi?") },
-            text = { Text("Apakah Anda yakin ingin menghapus catatan \"${transaction.title}\"? Saldo kas akan dihitung ulang secara otomatis.") },
+            text = { Text("Catatan \"${transaction.title}\" akan dipindahkan ke Tong Sampah (dapat dipulihkan hingga 30 hari). Saldo kas dihitung ulang secara otomatis.") },
             confirmButton = {
                 Button(
                     onClick = {

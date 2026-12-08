@@ -31,11 +31,13 @@ import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -48,6 +50,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
@@ -74,6 +77,8 @@ import com.example.reminder.CrossMonthDuesSummary
 import com.example.reminder.MemberDuesMatrixRow
 import com.example.reminder.ReminderSettings
 import com.example.reminder.UnpaidSummary
+import com.example.reminder.WeekCellDetail
+import com.example.reminder.WeekCellStatus
 import com.example.reminder.YearMonthKey
 import com.example.ui.components.BulkStudentImportDialog
 import com.example.ui.components.CrossMonthMatrixCard
@@ -85,6 +90,12 @@ import com.example.ui.theme.kasGoldColor
 import com.example.ui.theme.kasGoldContainer
 import com.example.ui.theme.kasIncomeColor
 import com.example.ui.theme.kasIncomeContainer
+
+private data class WeekTapTarget(
+    val row: MemberDuesMatrixRow,
+    val yearMonth: YearMonthKey,
+    val detail: WeekCellDetail
+)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -125,18 +136,58 @@ fun KasReminderScreen(
             onShowMessage("$name dihapus dari daftar anggota.")
         },
         onMarkStudentPaid = { name, amount ->
-            viewModel.markStudentPaidThisMonth(name, amount)
-            onShowMessage("Iuran kas $name (${formatRupiah(amount)}) tercatat lunas!")
+            viewModel.markStudentPaidThisMonth(name, amount) { _, msg ->
+                onShowMessage(msg)
+            }
         },
         onShiftMatrixMonth = { delta -> viewModel.shiftMatrixMonth(delta) },
         onResetMatrixMonth = { viewModel.resetMatrixMonthToCurrent() },
         onTapMatrixWeek = { name, ym, weekNum ->
-            viewModel.markStudentWeekPaid(name, ym, weekNum)
-            onShowMessage("Iuran Mingguan M$weekNum $name dicatat!")
+            viewModel.markStudentWeekPaid(name, ym, weekNum) { _, msg ->
+                onShowMessage(msg)
+            }
+        },
+        onPayWeekAmount = { name, ym, weekNum, amount ->
+            viewModel.markStudentWeekPaid(name, ym, weekNum, amount) { _, msg ->
+                onShowMessage(msg)
+            }
         },
         onSwipePayRow = { row ->
-            val msg = viewModel.swipePayNextForStudent(row)
-            onShowMessage(msg)
+            viewModel.swipePayNextForStudent(row) { _, msg ->
+                onShowMessage(msg)
+            }
+        },
+        onToggleWeek5 = { enabled ->
+            viewModel.setShowWeek5(enabled)
+            onShowMessage(
+                if (enabled) "Minggu ke-5 (M5) ditampilkan di matriks."
+                else "Matriks kembali menampilkan 4 minggu (M1–M4)."
+            )
+        },
+        onToggleHolidayWeek = { ym, weekNum ->
+            viewModel.toggleMatrixHoliday(ym, weekNum) { _, msg ->
+                onShowMessage(msg)
+            }
+        },
+        onSetStudentExemption = { name, ym, reason ->
+            viewModel.setStudentExemption(name, ym, reason) { _, msg ->
+                onShowMessage(msg)
+            }
+        },
+        onClearStudentExemption = { name, ym ->
+            viewModel.clearStudentExemption(name, ym) { _, msg ->
+                onShowMessage(msg)
+            }
+        },
+        onSetMemberOverride = { name, amount ->
+            viewModel.setMemberDuesOverride(name, amount) { _, msg ->
+                onShowMessage(msg)
+            }
+        },
+        onClearMemberOverride = { name ->
+            viewModel.clearMemberDuesOverride(name) { _, msg ->
+                onShowMessage(msg)
+            }
         },
         onCopyReminder = {
             onCopyReminderText(viewModel.generateReminderMessage())
@@ -166,7 +217,14 @@ fun KasReminderContent(
     onShiftMatrixMonth: (Int) -> Unit = {},
     onResetMatrixMonth: () -> Unit = {},
     onTapMatrixWeek: (String, YearMonthKey, Int) -> Unit = { _, _, _ -> },
-    onSwipePayRow: (MemberDuesMatrixRow) -> Unit = {}
+    onSwipePayRow: (MemberDuesMatrixRow) -> Unit = {},
+    onToggleWeek5: ((Boolean) -> Unit)? = null,
+    onToggleHolidayWeek: ((YearMonthKey, Int) -> Unit)? = null,
+    onPayWeekAmount: ((String, YearMonthKey, Int, Long?) -> Unit)? = null,
+    onSetStudentExemption: ((String, YearMonthKey, String) -> Unit)? = null,
+    onClearStudentExemption: ((String, YearMonthKey) -> Unit)? = null,
+    onSetMemberOverride: ((String, Long) -> Unit)? = null,
+    onClearMemberOverride: ((String) -> Unit)? = null
 ) {
     var targetAmountText by remember(settings.monthlyTargetAmount) {
         mutableStateOf(settings.monthlyTargetAmount.toString())
@@ -174,6 +232,8 @@ fun KasReminderContent(
     var customNote by remember(settings.customNote) { mutableStateOf(settings.customNote) }
     var newStudentInput by remember { mutableStateOf("") }
     var showBulkImportDialog by remember { mutableStateOf(false) }
+    var selectedWeekTap by remember { mutableStateOf<WeekTapTarget?>(null) }
+    var selectedStudentOptionsRow by remember { mutableStateOf<MemberDuesMatrixRow?>(null) }
 
     LaunchedEffect(settings) {
         targetAmountText = settings.monthlyTargetAmount.toString()
@@ -252,7 +312,7 @@ fun KasReminderContent(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "Target ${formatRupiah(targetAmount)} / bln • Matriks M1–M4 & tagihan WA",
+                                text = "Target ${formatRupiah(targetAmount)} / bln • Matriks ${if (settings.showWeek5) "M1–M5" else "M1–M4"} & tagihan WA",
                                 fontSize = 11.sp,
                                 color = GeoSoftBlueContainer.copy(alpha = 0.9f),
                                 maxLines = 1,
@@ -303,8 +363,23 @@ fun KasReminderContent(
                     matrixSummary = matrixSummary,
                     onShiftMonth = onShiftMatrixMonth,
                     onResetToCurrentMonth = onResetMatrixMonth,
-                    onTapWeekCell = onTapMatrixWeek,
-                    onSwipePayRow = onSwipePayRow
+                    onTapWeekCell = { studentName, ym, weekNum ->
+                        val tappedRow = matrixSummary.rows.find {
+                            it.studentName.equals(studentName, ignoreCase = true)
+                        }
+                        val detail = tappedRow?.activeMonth?.weekDetails?.getOrNull(weekNum - 1)
+                        if (onPayWeekAmount != null && tappedRow != null && detail != null) {
+                            selectedWeekTap = WeekTapTarget(tappedRow, ym, detail)
+                        } else {
+                            onTapMatrixWeek(studentName, ym, weekNum)
+                        }
+                    },
+                    onSwipePayRow = onSwipePayRow,
+                    onToggleWeek5 = onToggleWeek5,
+                    onToggleHolidayWeek = onToggleHolidayWeek,
+                    onOpenStudentOptions = if (onSetStudentExemption != null || onSetMemberOverride != null) {
+                        { row -> selectedStudentOptionsRow = row }
+                    } else null
                 )
             }
         }
@@ -826,6 +901,233 @@ fun KasReminderContent(
             onImportNames = { imported ->
                 onAddStudents(imported.joinToString("\n"))
                 showBulkImportDialog = false
+            }
+        )
+    }
+
+    selectedWeekTap?.let { tap ->
+        val detail = tap.detail
+        val remaining = detail.remainingAmount.coerceAtLeast(1L)
+        var partialInput by remember(tap) {
+            mutableStateOf((remaining / 2L).coerceAtLeast(1_000L).coerceAtMost(remaining).toString())
+        }
+        AlertDialog(
+            onDismissRequest = { selectedWeekTap = null },
+            title = {
+                Text(
+                    text = "Iuran M${detail.weekNumber} • ${tap.row.studentName}",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = if (detail.status == WeekCellStatus.PARTIAL) {
+                            "Status saat ini: ${detail.formattedPartialLabel()}\nSisa yang perlu dilunasi: ${formatRupiah(remaining)}"
+                        } else {
+                            "Tagihan minggu M${detail.weekNumber} (${tap.yearMonth.formatShort()}): ${formatRupiah(remaining)}"
+                        },
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(
+                        onClick = {
+                            onPayWeekAmount?.invoke(tap.row.studentName, tap.yearMonth, detail.weekNumber, remaining)
+                            selectedWeekTap = null
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("matrix_pay_full_remaining_button"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text(
+                            text = if (detail.status == WeekCellStatus.PARTIAL) {
+                                "Lunasi Sisa (${formatRupiah(remaining)})"
+                            } else {
+                                "Bayar Penuh (${formatRupiah(remaining)})"
+                            },
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    HorizontalDivider()
+
+                    Text(
+                        text = "Atau catat bayar sebagian (cicilan):",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    OutlinedTextField(
+                        value = partialInput,
+                        onValueChange = { partialInput = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("Nominal Sebagian (Rp)") },
+                        prefix = { Text("Rp ") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("matrix_partial_amount_input"),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                }
+            },
+            confirmButton = {
+                val parsed = partialInput.toLongOrNull() ?: 0L
+                FilledTonalButton(
+                    onClick = {
+                        if (parsed > 0L) {
+                            onPayWeekAmount?.invoke(tap.row.studentName, tap.yearMonth, detail.weekNumber, parsed)
+                            selectedWeekTap = null
+                        }
+                    },
+                    enabled = parsed > 0L,
+                    modifier = Modifier.testTag("matrix_pay_partial_button")
+                ) {
+                    Text("Bayar Sebagian", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { selectedWeekTap = null }) {
+                    Text("Batal")
+                }
+            }
+        )
+    }
+
+    selectedStudentOptionsRow?.let { studentRow ->
+        val activeYm = studentRow.activeMonth.yearMonth
+        var exemptionReason by remember(studentRow) {
+            mutableStateOf(studentRow.activeMonth.exemptionReason.ifBlank { "Izin / Keringanan Bendahara" })
+        }
+        var overrideInput by remember(studentRow) {
+            mutableStateOf((studentRow.customMonthlyTarget ?: settings.monthlyTargetAmount).toString())
+        }
+        AlertDialog(
+            onDismissRequest = { selectedStudentOptionsRow = null },
+            title = {
+                Text(
+                    text = "Atur Matriks • ${studentRow.studentName}",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    // Section A: Per-Student Exemption
+                    Text(
+                        text = "Pembebasan Iuran (${activeYm.formatLong()})",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    if (studentRow.activeMonth.isExempted) {
+                        Text(
+                            text = "Saat ini dibebaskan (${studentRow.activeMonth.exemptionReason}). Tidak dihitung sebagai tunggakan.",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                onClearStudentExemption?.invoke(studentRow.studentName, activeYm)
+                                selectedStudentOptionsRow = null
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("matrix_clear_exemption_button")
+                        ) {
+                            Text("Batalkan Pembebasan Bulan Ini")
+                        }
+                    } else {
+                        OutlinedTextField(
+                            value = exemptionReason,
+                            onValueChange = { exemptionReason = it },
+                            label = { Text("Alasan Pembebasan (Wajib)") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("matrix_exemption_reason_input"),
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                        FilledTonalButton(
+                            onClick = {
+                                if (exemptionReason.isNotBlank()) {
+                                    onSetStudentExemption?.invoke(
+                                        studentRow.studentName,
+                                        activeYm,
+                                        exemptionReason.trim()
+                                    )
+                                    selectedStudentOptionsRow = null
+                                }
+                            },
+                            enabled = exemptionReason.isNotBlank(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("matrix_save_exemption_button")
+                        ) {
+                            Text("Bebaskan Bulan ${activeYm.formatShort()}", fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    HorizontalDivider()
+
+                    // Section B: Per-Student Monthly Override
+                    Text(
+                        text = "Override Nominal per Siswa (Default Global: ${formatRupiah(settings.monthlyTargetAmount)}/bln)",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    OutlinedTextField(
+                        value = overrideInput,
+                        onValueChange = { overrideInput = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("Nominal Bulanan Khusus (Rp)") },
+                        prefix = { Text("Rp ") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("matrix_override_amount_input"),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (studentRow.customMonthlyTarget != null) {
+                            OutlinedButton(
+                                onClick = {
+                                    onClearMemberOverride?.invoke(studentRow.studentName)
+                                    selectedStudentOptionsRow = null
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("matrix_reset_override_button")
+                            ) {
+                                Text("Reset Global", fontSize = 11.sp, maxLines = 1)
+                            }
+                        }
+                        val parsedOverride = overrideInput.toLongOrNull() ?: 0L
+                        Button(
+                            onClick = {
+                                if (parsedOverride >= 1_000L) {
+                                    onSetMemberOverride?.invoke(studentRow.studentName, parsedOverride)
+                                    selectedStudentOptionsRow = null
+                                }
+                            },
+                            enabled = parsedOverride >= 1_000L,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("matrix_save_override_button")
+                        ) {
+                            Text("Simpan Nominal", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { selectedStudentOptionsRow = null }) {
+                    Text("Tutup")
+                }
             }
         )
     }

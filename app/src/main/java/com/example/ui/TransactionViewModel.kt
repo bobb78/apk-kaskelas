@@ -4,14 +4,19 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.backup.DriveBackupManager
+import com.example.data.BookLockEntity
 import com.example.data.KasCategory
 import com.example.data.KasDatabase
 import com.example.data.KasRepository
+import com.example.data.RepoActionResult
 import com.example.data.TransactionEntity
 import com.example.data.TransactionType
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -37,7 +42,7 @@ class TransactionViewModel(
 
     constructor(application: Application) : this(
         application = application,
-        repository = KasRepository(KasDatabase.getDatabase(application).transactionDao())
+        repository = KasRepository.fromDatabase(application, KasDatabase.getDatabase(application))
     )
 
     val searchQuery = MutableStateFlow("")
@@ -46,6 +51,15 @@ class TransactionViewModel(
 
     private val _hasLoadedFromRoom = MutableStateFlow(false)
     private val _lastDeletedTransaction = MutableStateFlow<TransactionEntity?>(null)
+    private val _actionFeedback = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val actionFeedback: SharedFlow<String> = _actionFeedback.asSharedFlow()
+
+    val bookLockState: StateFlow<BookLockEntity?> = repository.bookLockState
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = null
+        )
 
     val transactions: StateFlow<List<TransactionEntity>> = repository.allTransactions
         .map { list ->
@@ -146,7 +160,7 @@ class TransactionViewModel(
             val catEnum = KasCategory.fromString(currentCat)
             val compatible = when (type) {
                 FilterType.ALL -> true
-                FilterType.INCOME -> catEnum.defaultType == TransactionType.PEMASUKAN
+                FilterType.INCOME -> catEnum.defaultType == TransactionType.PEMASUKAN || catEnum == KasCategory.PENYESUAIAN_OPNAME
                 FilterType.EXPENSE -> catEnum.defaultType == TransactionType.PENGELUARAN
             }
             if (!compatible) {
@@ -234,7 +248,8 @@ class TransactionViewModel(
         dateMillis: Long = System.currentTimeMillis(),
         personName: String = "",
         notes: String = "",
-        receiptUri: String = ""
+        receiptUri: String = "",
+        onResult: ((Boolean, String) -> Unit)? = null
     ) {
         viewModelScope.launch {
             val entity = TransactionEntity(
@@ -247,23 +262,67 @@ class TransactionViewModel(
                 notes = notes.trim(),
                 receiptUri = receiptUri
             )
-            repository.insert(entity)
-            DriveBackupManager.scheduleDebouncedBackupOnDataChange(getApplication())
+            when (val res = repository.insertTransactionSafely(entity)) {
+                is RepoActionResult.Success -> {
+                    DriveBackupManager.scheduleDebouncedBackupOnDataChange(getApplication())
+                    val msg = "Transaksi berhasil dicatat!"
+                    onResult?.invoke(true, msg)
+                }
+                is RepoActionResult.BlockedByLock -> {
+                    _actionFeedback.tryEmit(res.message)
+                    onResult?.invoke(false, res.message)
+                }
+                is RepoActionResult.Error -> {
+                    _actionFeedback.tryEmit(res.message)
+                    onResult?.invoke(false, res.message)
+                }
+            }
         }
     }
 
-    fun updateTransaction(transaction: TransactionEntity) {
+    fun updateTransaction(
+        transaction: TransactionEntity,
+        onResult: ((Boolean, String) -> Unit)? = null
+    ) {
         viewModelScope.launch {
-            repository.update(transaction)
-            DriveBackupManager.scheduleDebouncedBackupOnDataChange(getApplication())
+            when (val res = repository.updateTransactionSafely(transaction)) {
+                is RepoActionResult.Success -> {
+                    DriveBackupManager.scheduleDebouncedBackupOnDataChange(getApplication())
+                    val msg = "Transaksi berhasil diperbarui"
+                    onResult?.invoke(true, msg)
+                }
+                is RepoActionResult.BlockedByLock -> {
+                    _actionFeedback.tryEmit(res.message)
+                    onResult?.invoke(false, res.message)
+                }
+                is RepoActionResult.Error -> {
+                    _actionFeedback.tryEmit(res.message)
+                    onResult?.invoke(false, res.message)
+                }
+            }
         }
     }
 
-    fun deleteTransaction(transaction: TransactionEntity) {
-        _lastDeletedTransaction.value = transaction
+    fun deleteTransaction(
+        transaction: TransactionEntity,
+        onResult: ((Boolean, String) -> Unit)? = null
+    ) {
         viewModelScope.launch {
-            repository.delete(transaction)
-            DriveBackupManager.scheduleDebouncedBackupOnDataChange(getApplication())
+            when (val res = repository.softDeleteTransactionSafely(transaction)) {
+                is RepoActionResult.Success -> {
+                    _lastDeletedTransaction.value = res.data
+                    DriveBackupManager.scheduleDebouncedBackupOnDataChange(getApplication())
+                    onResult?.invoke(true, "Transaksi \"${transaction.title}\" dipindahkan ke Tong Sampah")
+                }
+                is RepoActionResult.BlockedByLock -> {
+                    _actionFeedback.tryEmit(res.message)
+                    onResult?.invoke(false, res.message)
+                }
+                is RepoActionResult.Error -> {
+                    _actionFeedback.tryEmit(res.message)
+                    onResult?.invoke(false, res.message)
+                }
+            }
         }
     }
 
@@ -271,9 +330,14 @@ class TransactionViewModel(
         val toRestore = _lastDeletedTransaction.value ?: return
         _lastDeletedTransaction.value = null
         viewModelScope.launch {
-            repository.restoreTransaction(toRestore)
-            DriveBackupManager.scheduleDebouncedBackupOnDataChange(getApplication())
-            onRestored(toRestore)
+            when (val res = repository.restoreFromTrashSafely(toRestore.id, fromUndo = true)) {
+                is RepoActionResult.Success -> {
+                    DriveBackupManager.scheduleDebouncedBackupOnDataChange(getApplication())
+                    onRestored(res.data)
+                }
+                is RepoActionResult.BlockedByLock -> _actionFeedback.tryEmit(res.message)
+                is RepoActionResult.Error -> _actionFeedback.tryEmit(res.message)
+            }
         }
     }
 

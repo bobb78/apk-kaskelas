@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.Print
 import androidx.compose.material.icons.rounded.Receipt
 import androidx.compose.material.icons.rounded.Restaurant
 import androidx.compose.material.icons.rounded.Savings
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VolunteerActivism
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -77,6 +78,7 @@ fun getCategoryIcon(categoryName: String): ImageVector {
         KasCategory.SOSIAL -> Icons.Rounded.Favorite
         KasCategory.DEKORASI -> Icons.Rounded.Brush
         KasCategory.PENGELUARAN_LAIN -> Icons.AutoMirrored.Rounded.ReceiptLong
+        KasCategory.PENYESUAIAN_OPNAME -> Icons.Rounded.Tune
     }
 }
 
@@ -96,6 +98,7 @@ fun getCategoryBadgeColors(categoryName: String, isIncome: Boolean): Pair<Color,
         KasCategory.SOSIAL -> ExpenseRedContainer to ExpenseRed
         KasCategory.DEKORASI -> Color(0xFFFEF9C3) to Color(0xFFA16207)
         KasCategory.PENGELUARAN_LAIN -> if (isIncome) GeoSoftBlueContainer to GeoBrandBlue else Color(0xFFF1F5F9) to Color(0xFF475569)
+        KasCategory.PENYESUAIAN_OPNAME -> if (isIncome) IncomeGreenContainer to IncomeGreen else Color(0xFFFEF3C7) to Color(0xFFB45309)
     }
 }
 

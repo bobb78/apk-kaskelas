@@ -16,10 +16,15 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import com.example.data.AuditAction
+import com.example.data.AuditLogDao
+import com.example.data.AuditLogEntity
+import com.example.data.BookLockDao
+import com.example.data.CashOpnameDao
 import com.example.data.DatabaseSafetyManager
 import com.example.data.GoalDao
-import com.example.data.GoalEntity
 import com.example.data.KasDatabase
+import com.example.data.MatrixConfigDao
 import com.example.data.ReceiptImageStorage
 import com.example.data.TransactionDao
 import com.example.data.TransactionEntity
@@ -260,11 +265,32 @@ object DriveBackupManager {
         context: Context,
         accountEmail: String = "",
         dao: TransactionDao = KasDatabase.getDatabase(context).transactionDao(),
-        goalDao: GoalDao? = KasDatabase.getDatabase(context).goalDao()
+        goalDao: GoalDao? = KasDatabase.getDatabase(context).goalDao(),
+        database: KasDatabase? = null,
+        auditLogDao: AuditLogDao? = database?.auditLogDao(),
+        cashOpnameDao: CashOpnameDao? = database?.cashOpnameDao(),
+        bookLockDao: BookLockDao? = database?.bookLockDao(),
+        matrixConfigDao: MatrixConfigDao? = database?.matrixConfigDao()
     ): KasBackupPayload = withContext(Dispatchers.IO) {
-        val transactions = dao.getAllTransactionsSync()
+        val defaultDb = if (database == null && auditLogDao == null && cashOpnameDao == null && bookLockDao == null && matrixConfigDao == null) {
+            KasDatabase.getInstanceOrNull()
+        } else {
+            database
+        }
+        val effAuditDao = auditLogDao ?: defaultDb?.auditLogDao()
+        val effOpnameDao = cashOpnameDao ?: defaultDb?.cashOpnameDao()
+        val effLockDao = bookLockDao ?: defaultDb?.bookLockDao()
+        val effMatrixDao = matrixConfigDao ?: defaultDb?.matrixConfigDao()
+
+        val transactions = dao.getAllTransactionsIncludingDeletedSync()
         val goals = goalDao?.getAllGoalsSync().orEmpty()
         val goalContributions = goalDao?.getAllContributionsSync().orEmpty()
+        val auditLogs = effAuditDao?.getAllLogsSync().orEmpty()
+        val cashOpnames = effOpnameDao?.getAllOpnamesSync().orEmpty()
+        val bookLock = effLockDao?.getBookLockSync()
+        val matrixHolidays = effMatrixDao?.getHolidaysSync().orEmpty()
+        val matrixExemptions = effMatrixDao?.getExemptionsSync().orEmpty()
+        val memberOverrides = effMatrixDao?.getOverridesSync().orEmpty()
         val roster = KasReminderManager.getStudentRoster(context)
         val reminderSettings = KasReminderManager.getSettings(context)
         val isDarkTheme = context.getSharedPreferences("kas_theme_prefs", Context.MODE_PRIVATE)
@@ -278,21 +304,29 @@ object DriveBackupManager {
             reminderSettings = reminderSettings,
             isDarkTheme = isDarkTheme,
             goals = goals,
-            goalContributions = goalContributions
+            goalContributions = goalContributions,
+            auditLogs = auditLogs,
+            cashOpnames = cashOpnames,
+            bookLock = bookLock,
+            matrixHolidays = matrixHolidays,
+            matrixExemptions = matrixExemptions,
+            memberOverrides = memberOverrides
         )
     }
 
     suspend fun exportLocalBackupJson(
         context: Context,
         dao: TransactionDao = KasDatabase.getDatabase(context).transactionDao(),
-        goalDao: GoalDao? = KasDatabase.getDatabase(context).goalDao()
+        goalDao: GoalDao? = KasDatabase.getDatabase(context).goalDao(),
+        database: KasDatabase? = null
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val payload = buildBackupPayload(
                 context = context,
                 accountEmail = "Backup Lokal",
                 dao = dao,
-                goalDao = goalDao
+                goalDao = goalDao,
+                database = database
             )
             BackupJsonCodec.encodePayload(payload)
         }
@@ -303,7 +337,8 @@ object DriveBackupManager {
         password: String? = null,
         saveToArchive: Boolean = true,
         dao: TransactionDao = KasDatabase.getDatabase(context).transactionDao(),
-        goalDao: GoalDao? = KasDatabase.getDatabase(context).goalDao()
+        goalDao: GoalDao? = KasDatabase.getDatabase(context).goalDao(),
+        database: KasDatabase? = null
     ): Result<Pair<ByteArray, BackupManifest>> = withContext(Dispatchers.IO) {
         val attemptAt = System.currentTimeMillis()
         val current = getSettings(context)
@@ -314,7 +349,8 @@ object DriveBackupManager {
                 context = context,
                 accountEmail = "Backup Lokal",
                 dao = dao,
-                goalDao = goalDao
+                goalDao = goalDao,
+                database = database
             )
             val (zipBytes, manifest) = KasZipBackupEngine.createZipBackupBytes(
                 context = context,
@@ -429,6 +465,8 @@ object DriveBackupManager {
                 resolvedPhotoPathByTxUuid[txUuid] = finalFile.absolutePath
             }
 
+            val resolvedDb = database ?: KasDatabase.getInstanceOrNull()
+
             // 3. Execute ALL database mutations in a SINGLE atomic Room transaction
             val dbOperation: suspend () -> Triple<Int, Int, Int> = {
                 applyDatabaseMutationsInsideTx(
@@ -436,6 +474,11 @@ object DriveBackupManager {
                     mode = mode,
                     dao = dao,
                     goalDao = goalDao,
+                    auditLogDao = resolvedDb?.auditLogDao(),
+                    cashOpnameDao = resolvedDb?.cashOpnameDao(),
+                    bookLockDao = resolvedDb?.bookLockDao(),
+                    matrixConfigDao = resolvedDb?.matrixConfigDao(),
+                    sourceLabel = inspected.sourceLabel,
                     resolvedPhotoPathByTxUuid = resolvedPhotoPathByTxUuid
                 )
             }
@@ -443,8 +486,7 @@ object DriveBackupManager {
             val (restoredTxCount, skippedCount, restoredGoalsCount) = if (database != null) {
                 database.withTransaction { dbOperation() }
             } else {
-                // Only use KasDatabase singleton if caller didn't pass an injected test DB
-                val singleton = runCatching { KasDatabase.getDatabase(context) }.getOrNull()
+                val singleton = resolvedDb
                 if (singleton != null && singleton.openHelper.writableDatabase.isOpen) {
                     singleton.withTransaction { dbOperation() }
                 } else {
@@ -498,6 +540,11 @@ object DriveBackupManager {
         mode: RestoreMode,
         dao: TransactionDao,
         goalDao: GoalDao?,
+        auditLogDao: AuditLogDao? = null,
+        cashOpnameDao: CashOpnameDao? = null,
+        bookLockDao: BookLockDao? = null,
+        matrixConfigDao: MatrixConfigDao? = null,
+        sourceLabel: String = "Backup",
         resolvedPhotoPathByTxUuid: Map<String, String>
     ): Triple<Int, Int, Int> {
         var restoredTxCount = 0
@@ -533,7 +580,7 @@ object DriveBackupManager {
             }
 
             RestoreMode.MERGE_MISSING -> {
-                val existing = dao.getAllTransactionsSync()
+                val existing = dao.getAllTransactionsIncludingDeletedSync()
                 val existingKeys = mutableSetOf<String>()
                 for (tx in existing) {
                     existingKeys.add(BackupJsonCodec.transactionDedupeKey(tx))
@@ -651,6 +698,103 @@ object DriveBackupManager {
                     }
                 }
             }
+        }
+
+        // Restore v2.3.0 operational tables safely (tolerating backups where these are empty/null)
+        if (cashOpnameDao != null) {
+            when (mode) {
+                RestoreMode.REPLACE_ALL -> {
+                    cashOpnameDao.deleteAllOpnames()
+                    val toInsert = payload.cashOpnames.map {
+                        it.copy(id = 0L, uuid = it.uuid.ifBlank { UUID.randomUUID().toString() })
+                    }
+                    if (toInsert.isNotEmpty()) cashOpnameDao.insertOpnames(toInsert)
+                }
+                RestoreMode.MERGE_MISSING -> {
+                    val existingUuids = cashOpnameDao.getAllOpnamesSync().map { it.uuid }.toSet()
+                    val missing = payload.cashOpnames.filter { it.uuid.isNotBlank() && it.uuid !in existingUuids }
+                        .map { it.copy(id = 0L) }
+                    if (missing.isNotEmpty()) cashOpnameDao.insertOpnames(missing)
+                }
+            }
+        }
+
+        if (bookLockDao != null) {
+            val backupLock = payload.bookLock
+            when (mode) {
+                RestoreMode.REPLACE_ALL -> {
+                    bookLockDao.deleteAllLockState()
+                    if (backupLock != null) {
+                        bookLockDao.upsertBookLock(backupLock.copy(id = 1))
+                    }
+                }
+                RestoreMode.MERGE_MISSING -> {
+                    val localLock = bookLockDao.getBookLockSync()
+                    if (localLock?.lockDateMillis == null && backupLock?.lockDateMillis != null) {
+                        bookLockDao.upsertBookLock(backupLock.copy(id = 1))
+                    }
+                }
+            }
+        }
+
+        if (matrixConfigDao != null) {
+            when (mode) {
+                RestoreMode.REPLACE_ALL -> {
+                    matrixConfigDao.deleteAllHolidays()
+                    matrixConfigDao.deleteAllExemptions()
+                    matrixConfigDao.deleteAllOverrides()
+                    if (payload.matrixHolidays.isNotEmpty()) {
+                        matrixConfigDao.insertHolidays(
+                            payload.matrixHolidays.map { it.copy(id = 0L, uuid = it.uuid.ifBlank { UUID.randomUUID().toString() }) }
+                        )
+                    }
+                    if (payload.matrixExemptions.isNotEmpty()) {
+                        matrixConfigDao.insertExemptions(
+                            payload.matrixExemptions.map { it.copy(id = 0L, uuid = it.uuid.ifBlank { UUID.randomUUID().toString() }) }
+                        )
+                    }
+                    if (payload.memberOverrides.isNotEmpty()) {
+                        matrixConfigDao.insertOverrides(
+                            payload.memberOverrides.map { it.copy(id = 0L, uuid = it.uuid.ifBlank { UUID.randomUUID().toString() }) }
+                        )
+                    }
+                }
+                RestoreMode.MERGE_MISSING -> {
+                    val existingHolidayKeys = matrixConfigDao.getHolidaysSync().map { BackupJsonCodec.holidayDedupeKey(it) }.toSet()
+                    val newHolidays = payload.matrixHolidays.filter { BackupJsonCodec.holidayDedupeKey(it) !in existingHolidayKeys }
+                        .map { it.copy(id = 0L, uuid = it.uuid.ifBlank { UUID.randomUUID().toString() }) }
+                    if (newHolidays.isNotEmpty()) matrixConfigDao.insertHolidays(newHolidays)
+
+                    val existingExKeys = matrixConfigDao.getExemptionsSync().map { BackupJsonCodec.exemptionDedupeKey(it) }.toSet()
+                    val newExemptions = payload.matrixExemptions.filter { BackupJsonCodec.exemptionDedupeKey(it) !in existingExKeys }
+                        .map { it.copy(id = 0L, uuid = it.uuid.ifBlank { UUID.randomUUID().toString() }) }
+                    if (newExemptions.isNotEmpty()) matrixConfigDao.insertExemptions(newExemptions)
+
+                    val existingOvKeys = matrixConfigDao.getOverridesSync().map { BackupJsonCodec.overrideDedupeKey(it) }.toSet()
+                    val newOverrides = payload.memberOverrides.filter { BackupJsonCodec.overrideDedupeKey(it) !in existingOvKeys }
+                        .map { it.copy(id = 0L, uuid = it.uuid.ifBlank { UUID.randomUUID().toString() }) }
+                    if (newOverrides.isNotEmpty()) matrixConfigDao.insertOverrides(newOverrides)
+                }
+            }
+        }
+
+        // Audit log is strictly append-only (uses IGNORE on uuid uniqueness + appends PULIHKAN entry)
+        if (auditLogDao != null) {
+            if (payload.auditLogs.isNotEmpty()) {
+                auditLogDao.insertLogs(
+                    payload.auditLogs.map { it.copy(id = 0L, uuid = it.uuid.ifBlank { UUID.randomUUID().toString() }) }
+                )
+            }
+            auditLogDao.insertLog(
+                AuditLogEntity(
+                    uuid = UUID.randomUUID().toString(),
+                    timestampMillis = System.currentTimeMillis(),
+                    entityType = "BACKUP",
+                    entityUuid = "restore_${payload.exportedAtMillis}",
+                    action = AuditAction.PULIHKAN.name,
+                    summary = "Pulihkan $sourceLabel (${mode.title}): $restoredTxCount transaksi, $restoredGoalsCount target dana"
+                )
+            )
         }
 
         return Triple(restoredTxCount, skippedCount, restoredGoalsCount)

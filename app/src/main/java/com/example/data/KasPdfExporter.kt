@@ -35,6 +35,15 @@ data class PdfSignatureData(
     val presidentSignature: Bitmap? = null
 )
 
+@androidx.annotation.Keep
+data class MonthlyPeriodSaldo(
+    val monthLabel: String,
+    val openingBalance: Long,
+    val monthIncome: Long,
+    val monthExpense: Long,
+    val closingBalance: Long
+)
+
 object KasPdfExporter {
 
     private const val PAGE_WIDTH = 595 // A4 width in points
@@ -57,7 +66,8 @@ object KasPdfExporter {
         paidPayers: List<PaidPayerSummary>,
         unpaidMembers: List<String> = emptyList(),
         periodLabel: String = "Semua Transaksi",
-        signatures: PdfSignatureData = PdfSignatureData()
+        signatures: PdfSignatureData = PdfSignatureData(),
+        periodSaldo: MonthlyPeriodSaldo? = null
     ): File {
         val exportDir = File(context.cacheDir, "exports").apply {
             if (!exists()) mkdirs()
@@ -77,7 +87,8 @@ object KasPdfExporter {
                 unpaidMembers = unpaidMembers,
                 periodLabel = periodLabel,
                 signatures = signatures,
-                receiptBitmapLoader = { uri -> ReceiptImageStorage.loadBitmap(context, uri, 960) }
+                receiptBitmapLoader = { uri -> ReceiptImageStorage.loadBitmap(context, uri, 960) },
+                periodSaldo = periodSaldo
             )
         }
         return outFile
@@ -90,7 +101,8 @@ object KasPdfExporter {
         paidPayers: List<PaidPayerSummary>,
         unpaidMembers: List<String> = emptyList(),
         periodLabel: String = "Semua Transaksi",
-        signatures: PdfSignatureData = PdfSignatureData()
+        signatures: PdfSignatureData = PdfSignatureData(),
+        periodSaldo: MonthlyPeriodSaldo? = null
     ): Boolean {
         val printManager = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager
             ?: return false
@@ -139,7 +151,8 @@ object KasPdfExporter {
                             unpaidMembers = unpaidMembers,
                             periodLabel = periodLabel,
                             signatures = signatures,
-                            receiptBitmapLoader = { uri -> ReceiptImageStorage.loadBitmap(context, uri, 960) }
+                            receiptBitmapLoader = { uri -> ReceiptImageStorage.loadBitmap(context, uri, 960) },
+                            periodSaldo = periodSaldo
                         )
                     }
                     callback?.onWriteFinished(arrayOf(PageRange.ALL_PAGES))
@@ -165,7 +178,8 @@ object KasPdfExporter {
         unpaidMembers: List<String> = emptyList(),
         periodLabel: String = "Semua Transaksi",
         signatures: PdfSignatureData = PdfSignatureData(),
-        receiptBitmapLoader: ((String) -> Bitmap?)? = null
+        receiptBitmapLoader: ((String) -> Bitmap?)? = null,
+        periodSaldo: MonthlyPeriodSaldo? = null
     ) {
         val pdfDocument = PdfDocument()
         try {
@@ -330,7 +344,26 @@ object KasPdfExporter {
                 valueColor = redColor,
                 bgColor = Color.parseColor("#FEF2F2")
             )
-            y += cardH + 20f
+            y += cardH + 14f
+
+            if (periodSaldo != null) {
+                val periodStrip = RectF(MARGIN_H, y, PAGE_WIDTH - MARGIN_H, y + 34f)
+                fillPaint.color = zebraBg
+                canvas.drawRoundRect(periodStrip, 8f, 8f, fillPaint)
+                canvas.drawRoundRect(periodStrip, 8f, 8f, strokePaint)
+                val saldoText = "Periode ${periodSaldo.monthLabel}  •  " +
+                    "Saldo Awal: ${formatRupiah(periodSaldo.openingBalance)}  |  " +
+                    "Saldo Akhir: ${formatRupiah(periodSaldo.closingBalance)}"
+                canvas.drawText(
+                    truncateText(saldoText, bodyBoldPaint, CONTENT_WIDTH - 20f),
+                    MARGIN_H + 10f,
+                    y + 21f,
+                    bodyBoldPaint
+                )
+                y += 46f
+            } else {
+                y += 6f
+            }
 
             // 3. Daftar Yang Telah Bayar Section
             ensureSpace(50f)
