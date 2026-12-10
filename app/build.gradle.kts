@@ -68,6 +68,23 @@ ksp {
   arg("room.schemaLocation", "$projectDir/schemas")
 }
 
+// Ensure Room KSP exports schemas into app/schemas before debug & unit test assets are merged
+tasks.matching { it.name == "mergeDebugAssets" || it.name == "mergeDebugUnitTestAssets" }.configureEach {
+  dependsOn("kspDebugKotlin")
+}
+tasks.matching { it.name == "kspDebugKotlin" }.configureEach {
+  val schemasDbDir = layout.projectDirectory.dir("schemas/com.example.data.KasDatabase").asFile
+  val kasDbFile = layout.projectDirectory.file("src/main/java/com/example/data/KasDatabase.kt").asFile
+  val hasCurrentSchema: () -> Boolean = {
+    val dbVersion = Regex("""@Database\([^)]*version\s*=\s*(\d+)""", RegexOption.DOT_MATCHES_ALL)
+      .find(kasDbFile.takeIf { it.exists() }?.readText().orEmpty())
+      ?.groupValues?.getOrNull(1)
+    dbVersion != null && schemasDbDir.resolve("$dbVersion.json").exists()
+  }
+  outputs.cacheIf("Skip build cache when exported Room schema JSON is missing locally") { hasCurrentSchema() }
+  outputs.upToDateWhen { hasCurrentSchema() }
+}
+
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.
 dependencies {
