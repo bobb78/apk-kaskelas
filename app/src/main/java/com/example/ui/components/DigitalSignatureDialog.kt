@@ -60,6 +60,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -75,11 +78,16 @@ fun DigitalSignatureDialog(
     onDismiss: () -> Unit,
     onSaveSignatures: (PdfSignatureData) -> Unit,
     initialClassName: String = "Kas Kelas",
-    onSaveClassName: ((String) -> Unit)? = null
+    onSaveClassName: ((String) -> Unit)? = null,
+    initialSchoolName: String = "",
+    onSaveAllDetails: ((signatures: PdfSignatureData, className: String, schoolName: String) -> Unit)? = null
 ) {
     var activeRoleTab by remember { mutableIntStateOf(0) } // 0 = Bendahara, 1 = Ketua Kelas
     var classNameInput by remember(initialClassName) {
         mutableStateOf(initialClassName)
+    }
+    var schoolNameInput by remember(initialSchoolName) {
+        mutableStateOf(initialSchoolName)
     }
     var treasurerName by remember(initialSignatures) {
         mutableStateOf(initialSignatures.treasurerName)
@@ -90,6 +98,8 @@ fun DigitalSignatureDialog(
 
     val treasurerStrokes = remember { mutableStateListOf<SignatureStroke>() }
     val presidentStrokes = remember { mutableStateListOf<SignatureStroke>() }
+    var treasurerBitmapCleared by remember(initialSignatures) { mutableStateOf(false) }
+    var presidentBitmapCleared by remember(initialSignatures) { mutableStateOf(false) }
     var treasurerPadSize by remember { mutableStateOf(IntSize(400, 200)) }
     var presidentPadSize by remember { mutableStateOf(IntSize(400, 200)) }
 
@@ -155,17 +165,30 @@ fun DigitalSignatureDialog(
                     }
                 }
 
-                if (onSaveClassName != null) {
+                if (onSaveAllDetails != null || onSaveClassName != null) {
                     OutlinedTextField(
                         value = classNameInput,
                         onValueChange = { classNameInput = it },
-                        label = { Text("Nama Kelas / Sekolah (tampil di Kwitansi)") },
-                        placeholder = { Text("Misal: XII IPA 2 • SMA Negeri 1") },
+                        label = { Text("Nama Kelas (tampil di Laporan & Kwitansi)") },
+                        placeholder = { Text("Misal: XII IPA 2") },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("signature_class_name_input")
+                    )
+                }
+                if (onSaveAllDetails != null) {
+                    OutlinedTextField(
+                        value = schoolNameInput,
+                        onValueChange = { schoolNameInput = it },
+                        label = { Text("Nama Sekolah (Opsional)") },
+                        placeholder = { Text("Misal: SMA Negeri 1") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("signature_school_name_input")
                     )
                 }
 
@@ -188,6 +211,11 @@ fun DigitalSignatureDialog(
                 )
 
                 val activeStrokes = if (isTreasurer) treasurerStrokes else presidentStrokes
+                val savedBitmapForTab = if (isTreasurer) {
+                    if (!treasurerBitmapCleared) initialSignatures.treasurerSignature else null
+                } else {
+                    if (!presidentBitmapCleared) initialSignatures.presidentSignature else null
+                }
 
                 Box(
                     modifier = Modifier
@@ -259,7 +287,16 @@ fun DigitalSignatureDialog(
                         drawStrokeList(currentDragPoints)
                     }
 
-                    if (activeStrokes.isEmpty() && currentDragPoints.isEmpty()) {
+                    if (savedBitmapForTab != null && !savedBitmapForTab.isRecycled && activeStrokes.isEmpty() && currentDragPoints.isEmpty()) {
+                        Image(
+                            bitmap = savedBitmapForTab.asImageBitmap(),
+                            contentDescription = "Tanda tangan tersimpan",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(12.dp)
+                        )
+                    } else if (activeStrokes.isEmpty() && currentDragPoints.isEmpty()) {
                         Text(
                             text = "Tulis tanda tangan di sini",
                             fontSize = 12.sp,
@@ -277,6 +314,7 @@ fun DigitalSignatureDialog(
                         onClick = {
                             activeStrokes.clear()
                             currentDragPoints = emptyList()
+                            if (isTreasurer) treasurerBitmapCleared = true else presidentBitmapCleared = true
                         },
                         modifier = Modifier
                             .weight(1f)
@@ -294,23 +332,32 @@ fun DigitalSignatureDialog(
                         onClick = {
                             val tBmp = if (treasurerStrokes.isNotEmpty()) {
                                 renderStrokesToBitmap(treasurerStrokes, treasurerPadSize)
+                            } else if (treasurerBitmapCleared) {
+                                null
                             } else {
                                 initialSignatures.treasurerSignature
                             }
                             val pBmp = if (presidentStrokes.isNotEmpty()) {
                                 renderStrokesToBitmap(presidentStrokes, presidentPadSize)
+                            } else if (presidentBitmapCleared) {
+                                null
                             } else {
                                 initialSignatures.presidentSignature
                             }
-                            onSaveClassName?.invoke(classNameInput.trim().ifBlank { "Kas Kelas" })
-                            onSaveSignatures(
-                                PdfSignatureData(
-                                    treasurerName = treasurerName.trim().ifBlank { "Bendahara Kelas" },
-                                    treasurerSignature = tBmp,
-                                    presidentName = presidentName.trim().ifBlank { "Ketua Kelas" },
-                                    presidentSignature = pBmp
-                                )
+                            val cleanClass = classNameInput.trim().ifBlank { "Kas Kelas" }
+                            val cleanSchool = schoolNameInput.trim()
+                            val updatedSigs = PdfSignatureData(
+                                treasurerName = treasurerName.trim().ifBlank { "Bendahara Kelas" },
+                                treasurerSignature = tBmp,
+                                presidentName = presidentName.trim().ifBlank { "Ketua Kelas" },
+                                presidentSignature = pBmp
                             )
+                            if (onSaveAllDetails != null) {
+                                onSaveAllDetails(updatedSigs, cleanClass, cleanSchool)
+                            } else {
+                                onSaveClassName?.invoke(cleanClass)
+                                onSaveSignatures(updatedSigs)
+                            }
                         },
                         modifier = Modifier
                             .weight(1.4f)

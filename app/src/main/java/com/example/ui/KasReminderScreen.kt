@@ -157,6 +157,8 @@ fun KasReminderScreen(
     val allTransactions by viewModel.allTransactions.collectAsStateWithLifecycle()
     val studentRoster by viewModel.studentRoster.collectAsStateWithLifecycle()
     val memberContacts by viewModel.memberContacts.collectAsStateWithLifecycle()
+    val isArchived by viewModel.isActiveClassArchived.collectAsStateWithLifecycle()
+    val inactiveMembers by viewModel.inactiveMemberNames.collectAsStateWithLifecycle()
     val contactsByKey = remember(memberContacts) {
         memberContacts.associateBy { it.studentKey }
     }
@@ -171,6 +173,13 @@ fun KasReminderScreen(
         unpaidSummary = unpaidSummary,
         matrixSummary = matrixSummary,
         existingRoster = studentRoster,
+        inactiveMembers = inactiveMembers,
+        isReadOnly = isArchived,
+        onToggleMemberActive = { studentName, isActive ->
+            viewModel.setMemberActiveStatus(studentName, isActive) { _, msg ->
+                onShowMessage(msg)
+            }
+        },
         pastPayerNames = pastPayerNames,
         contactsByKey = contactsByKey,
         latestPaidTxForReceipt = latestPaidTxForReceipt,
@@ -328,7 +337,10 @@ fun KasReminderContent(
     onMarkBilledToday: ((String) -> Unit)? = null,
     onCopyPersonalBill: ((String) -> Unit)? = null,
     onSharePersonalBill: ((String) -> Unit)? = null,
-    onShowMessage: ((String) -> Unit)? = null
+    onShowMessage: ((String) -> Unit)? = null,
+    isReadOnly: Boolean = false,
+    inactiveMembers: List<String> = emptyList(),
+    onToggleMemberActive: ((studentName: String, isActive: Boolean) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val idLocale = remember { Locale.forLanguageTag("id-ID") }
@@ -539,6 +551,26 @@ fun KasReminderContent(
             }
         }
 
+        if (isReadOnly) {
+            item {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("reminder_readonly_banner")
+                ) {
+                    Text(
+                        text = "Mode Arsip (Baca-Saja): Pencatatan iuran & edit anggota dinonaktifkan, namun tagihan WA dan jadwal pengingat tetap dapat digunakan.",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
+        }
+
         // 1b. Post-payment Kwitansi Banner (triggered right after paying in Matriks / Anggota)
         if (latestPaidTxForReceipt != null && onOpenReceipt != null) {
             item {
@@ -629,6 +661,7 @@ fun KasReminderContent(
             item {
                 CrossMonthMatrixCard(
                     matrixSummary = matrixSummary,
+                    isReadOnly = isReadOnly,
                     onShiftMonth = onShiftMatrixMonth,
                     onResetToCurrentMonth = onResetMatrixMonth,
                     onTapWeekCell = { studentName, ym, weekNum ->
@@ -718,6 +751,7 @@ fun KasReminderContent(
                     OutlinedTextField(
                         value = targetAmountText,
                         onValueChange = { input -> targetAmountText = input.filter { it.isDigit() } },
+                        enabled = !isReadOnly,
                         label = { Text("Target Iuran Kas Bulanan (Rp)") },
                         prefix = {
                             Text(
@@ -741,6 +775,7 @@ fun KasReminderContent(
                     OutlinedTextField(
                         value = customNote,
                         onValueChange = { customNote = it },
+                        enabled = !isReadOnly,
                         label = { Text("Catatan Pesan Tagihan (untuk Grup WA)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
@@ -768,6 +803,7 @@ fun KasReminderContent(
                             onClick = {
                                 personalWaTemplateInput = GuardianPhoneHelper.DEFAULT_PERSONAL_WA_TEMPLATE
                             },
+                            enabled = !isReadOnly,
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                             modifier = Modifier.testTag("reset_personal_wa_template_button")
                         ) {
@@ -777,6 +813,7 @@ fun KasReminderContent(
                     OutlinedTextField(
                         value = personalWaTemplateInput,
                         onValueChange = { personalWaTemplateInput = it },
+                        enabled = !isReadOnly,
                         label = { Text("Pesan WA Wali ({nama}, {minggu}, {nominal}, {total_tunggakan})") },
                         minLines = 2,
                         maxLines = 4,
@@ -800,6 +837,7 @@ fun KasReminderContent(
 
                     Button(
                         onClick = { onSaveSettings(buildEditedSettings()) },
+                        enabled = !isReadOnly,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
@@ -865,6 +903,7 @@ fun KasReminderContent(
                         OutlinedTextField(
                             value = newStudentInput,
                             onValueChange = { newStudentInput = it },
+                            enabled = !isReadOnly,
                             label = { Text("Tambah Anggota Kelas") },
                             placeholder = { Text("Misal: Andi, Budi, Siti") },
                             singleLine = true,
@@ -874,7 +913,7 @@ fun KasReminderContent(
                             shape = RoundedCornerShape(12.dp),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                             keyboardActions = KeyboardActions(onDone = {
-                                if (newStudentInput.isNotBlank()) {
+                                if (!isReadOnly && newStudentInput.isNotBlank()) {
                                     onAddStudents(newStudentInput)
                                     newStudentInput = ""
                                 }
@@ -892,6 +931,7 @@ fun KasReminderContent(
                                     newStudentInput = ""
                                 }
                             },
+                            enabled = !isReadOnly,
                             modifier = Modifier
                                 .height(52.dp)
                                 .testTag("reminder_add_student_button"),
@@ -909,6 +949,7 @@ fun KasReminderContent(
 
                     OutlinedButton(
                         onClick = { showBulkImportDialog = true },
+                        enabled = !isReadOnly,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
@@ -1016,7 +1057,7 @@ fun KasReminderContent(
                                     )
                                     SwipeToDismissBox(
                                         state = swipeState,
-                                        enableDismissFromStartToEnd = true,
+                                        enableDismissFromStartToEnd = !isReadOnly,
                                         enableDismissFromEndToStart = false,
                                         backgroundContent = {
                                             Box(
@@ -1099,6 +1140,7 @@ fun KasReminderContent(
                                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                                     FilledTonalButton(
                                                         onClick = { onMarkStudentPaid(memberName, targetAmount) },
+                                                        enabled = !isReadOnly,
                                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                                         shape = RoundedCornerShape(10.dp),
                                                         modifier = Modifier
@@ -1115,6 +1157,7 @@ fun KasReminderContent(
                                                     }
                                                     IconButton(
                                                         onClick = { onRemoveStudent(memberName) },
+                                                        enabled = !isReadOnly,
                                                         modifier = Modifier.minimumInteractiveComponentSize()
                                                     ) {
                                                         Icon(
@@ -1168,6 +1211,56 @@ fun KasReminderContent(
                                             fontWeight = FontWeight.SemiBold,
                                             color = incomeClr
                                         )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (inactiveMembers.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Text(
+                            text = "Anggota Nonaktif (${inactiveMembers.size})",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.testTag("inactive_members_section")
+                        ) {
+                            inactiveMembers.forEach { member ->
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = member,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                        )
+                                        TextButton(
+                                            onClick = { onToggleMemberActive?.invoke(member, true) },
+                                            enabled = !isReadOnly && onToggleMemberActive != null,
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("activate_member_$member")
+                                        ) {
+                                            Text("Aktifkan", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        }
                                     }
                                 }
                             }
@@ -1770,6 +1863,29 @@ fun KasReminderContent(
                                 .testTag("matrix_save_override_button")
                         ) {
                             Text("Simpan Nominal", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                    }
+
+                    if (onToggleMemberActive != null) {
+                        HorizontalDivider()
+                        OutlinedButton(
+                            onClick = {
+                                onToggleMemberActive(studentRow.studentName, false)
+                                selectedStudentOptionsRow = null
+                            },
+                            enabled = !isReadOnly,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp)
+                                .testTag("matrix_deactivate_student_button"),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text(
+                                text = "Nonaktifkan Anggota Ini",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.error
+                            )
                         }
                     }
                 }

@@ -76,9 +76,11 @@ fun KasTrashScreen(
 ) {
     BackHandler { onNavigateBack() }
     val trashed by viewModel.trashedTransactions.collectAsStateWithLifecycle()
+    val isArchived by viewModel.isActiveClassArchived.collectAsStateWithLifecycle()
 
     KasTrashContent(
         trashedTransactions = trashed,
+        isReadOnly = isArchived,
         onNavigateBack = onNavigateBack,
         onRestore = { tx ->
             viewModel.restoreFromTrash(tx.id) { _, msg -> onShowMessage(msg) }
@@ -96,7 +98,8 @@ fun KasTrashContent(
     onNavigateBack: () -> Unit,
     onRestore: (TransactionEntity) -> Unit,
     onPermanentDelete: (TransactionEntity) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isReadOnly: Boolean = false
 ) {
     var pendingDeleteConfirm by remember { mutableStateOf<TransactionEntity?>(null) }
     val heroBg = if (LocalKasIsDark.current) Color(0xFF0E233B) else GeoNavy
@@ -191,6 +194,26 @@ fun KasTrashContent(
                             color = GeoSoftBlueContainer
                         )
                     }
+                }
+            }
+        }
+
+        if (isReadOnly) {
+            item {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("trash_readonly_banner")
+                ) {
+                    Text(
+                        text = "Mode Arsip (Baca-Saja): Pemulihan dan penghapusan permanen dinonaktifkan.",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(12.dp)
+                    )
                 }
             }
         }
@@ -320,6 +343,7 @@ fun KasTrashContent(
                         ) {
                             FilledTonalButton(
                                 onClick = { onRestore(tx) },
+                                enabled = !isReadOnly,
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(44.dp)
@@ -337,6 +361,7 @@ fun KasTrashContent(
 
                             OutlinedButton(
                                 onClick = { pendingDeleteConfirm = tx },
+                                enabled = !isReadOnly,
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(44.dp)

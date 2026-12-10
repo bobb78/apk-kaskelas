@@ -4,11 +4,13 @@ import androidx.annotation.Keep
 import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Entity
+import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
+import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 import org.json.JSONObject
 import java.util.UUID
@@ -83,7 +85,18 @@ data class CashOpnameDenominations(
 @Keep
 @Entity(
     tableName = "cash_opname",
-    indices = [Index(value = ["uuid"], unique = true)]
+    foreignKeys = [
+        ForeignKey(
+            entity = KelasEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["kelasId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["uuid"], unique = true),
+        Index(value = ["kelasId"])
+    ]
 )
 data class CashOpnameEntity(
     @PrimaryKey(autoGenerate = true)
@@ -100,39 +113,80 @@ data class CashOpnameEntity(
     val cashBalanceAtTime: Long = 0L,
     val denominationJson: String = "",
     val isManualTotal: Boolean = false,
-    val notes: String = ""
+    val notes: String = "",
+    @ColumnInfo(defaultValue = "1")
+    val kelasId: Long = 1L
 )
 
 @Dao
 interface CashOpnameDao {
+    @Query("INSERT OR IGNORE INTO kelas (id, uuid, nama, tahunAjaran, saldoAwal, archivedAt, createdAtMillis, updatedAtMillis) SELECT :kelasId, 'default-kelas-uuid-' || :kelasId, 'Kas Kelas', '2025/2026', 0, NULL, 0, 0 WHERE NOT EXISTS (SELECT 1 FROM kelas WHERE id = :kelasId)")
+    suspend fun ensureClassExistsInternal(kelasId: Long = 1L)
+
     @Query("SELECT * FROM cash_opname ORDER BY createdAtMillis DESC, id DESC")
     fun getAllOpnames(): Flow<List<CashOpnameEntity>>
+
+    @Query("SELECT * FROM cash_opname WHERE kelasId = :kelasId ORDER BY createdAtMillis DESC, id DESC")
+    fun getAllOpnamesForClass(kelasId: Long): Flow<List<CashOpnameEntity>>
 
     @Query("SELECT * FROM cash_opname ORDER BY createdAtMillis DESC, id DESC")
     suspend fun getAllOpnamesSync(): List<CashOpnameEntity>
 
-    @Query("SELECT * FROM cash_opname ORDER BY createdAtMillis DESC, id DESC LIMIT 1")
-    suspend fun getLatestOpnameSync(): CashOpnameEntity?
+    @Query("SELECT * FROM cash_opname WHERE kelasId = :kelasId ORDER BY createdAtMillis DESC, id DESC")
+    suspend fun getAllOpnamesForClassSync(kelasId: Long): List<CashOpnameEntity>
+
+    @Query("SELECT * FROM cash_opname WHERE kelasId = :kelasId ORDER BY createdAtMillis DESC, id DESC LIMIT 1")
+    suspend fun getLatestOpnameSync(kelasId: Long = 1L): CashOpnameEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertOpname(opname: CashOpnameEntity): Long
+    suspend fun insertOpnameRaw(opname: CashOpnameEntity): Long
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertOpnames(opnames: List<CashOpnameEntity>)
+    suspend fun insertOpnamesRaw(opnames: List<CashOpnameEntity>)
+
+    @Transaction
+    suspend fun insertOpname(opname: CashOpnameEntity): Long {
+        ensureClassExistsInternal(opname.kelasId)
+        return insertOpnameRaw(opname)
+    }
+
+    @Transaction
+    suspend fun insertOpnames(opnames: List<CashOpnameEntity>) {
+        opnames.map { it.kelasId }.distinct().forEach { ensureClassExistsInternal(it) }
+        insertOpnamesRaw(opnames)
+    }
 
     @Query("DELETE FROM cash_opname")
     suspend fun deleteAllOpnames()
+
+    @Query("DELETE FROM cash_opname WHERE kelasId = :kelasId")
+    suspend fun deleteAllOpnamesForClass(kelasId: Long)
 }
 
 @Keep
-@Entity(tableName = "book_lock_state")
+@Entity(
+    tableName = "book_lock_state",
+    foreignKeys = [
+        ForeignKey(
+            entity = KelasEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["kelasId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["kelasId"], unique = true)
+    ]
+)
 data class BookLockEntity(
-    @PrimaryKey
-    val id: Int = 1,
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0L,
     val lockDateMillis: Long? = null,
     val lockedAtMillis: Long? = null,
     val lastReason: String = "",
-    val updatedAtMillis: Long = System.currentTimeMillis()
+    val updatedAtMillis: Long = System.currentTimeMillis(),
+    @ColumnInfo(defaultValue = "1")
+    val kelasId: Long = 1L
 ) {
     val isLocked: Boolean
         get() = lockDateMillis != null
@@ -140,25 +194,51 @@ data class BookLockEntity(
 
 @Dao
 interface BookLockDao {
-    @Query("SELECT * FROM book_lock_state WHERE id = 1 LIMIT 1")
-    fun observeBookLock(): Flow<BookLockEntity?>
+    @Query("INSERT OR IGNORE INTO kelas (id, uuid, nama, tahunAjaran, saldoAwal, archivedAt, createdAtMillis, updatedAtMillis) SELECT :kelasId, 'default-kelas-uuid-' || :kelasId, 'Kas Kelas', '2025/2026', 0, NULL, 0, 0 WHERE NOT EXISTS (SELECT 1 FROM kelas WHERE id = :kelasId)")
+    suspend fun ensureClassExistsInternal(kelasId: Long = 1L)
 
-    @Query("SELECT * FROM book_lock_state WHERE id = 1 LIMIT 1")
-    suspend fun getBookLockSync(): BookLockEntity?
+    @Query("SELECT * FROM book_lock_state WHERE kelasId = :kelasId LIMIT 1")
+    fun observeBookLock(kelasId: Long = 1L): Flow<BookLockEntity?>
+
+    @Query("SELECT * FROM book_lock_state WHERE kelasId = :kelasId LIMIT 1")
+    suspend fun getBookLockSync(kelasId: Long = 1L): BookLockEntity?
+
+    @Query("SELECT * FROM book_lock_state ORDER BY kelasId ASC")
+    suspend fun getAllBookLocksSync(): List<BookLockEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertBookLock(state: BookLockEntity)
+    suspend fun upsertBookLockRaw(state: BookLockEntity)
+
+    @Transaction
+    suspend fun upsertBookLock(state: BookLockEntity) {
+        ensureClassExistsInternal(state.kelasId)
+        val existing = getBookLockSync(state.kelasId)
+        val toSave = if (existing != null) state.copy(id = existing.id) else state
+        upsertBookLockRaw(toSave)
+    }
 
     @Query("DELETE FROM book_lock_state")
     suspend fun deleteAllLockState()
+
+    @Query("DELETE FROM book_lock_state WHERE kelasId = :kelasId")
+    suspend fun deleteLockStateForClass(kelasId: Long)
 }
 
 @Keep
 @Entity(
     tableName = "matrix_holidays",
+    foreignKeys = [
+        ForeignKey(
+            entity = KelasEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["kelasId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
     indices = [
         Index(value = ["uuid"], unique = true),
-        Index(value = ["yearMonth", "weekNumber"], unique = true)
+        Index(value = ["kelasId"]),
+        Index(value = ["kelasId", "yearMonth", "weekNumber"], unique = true)
     ]
 )
 data class MatrixHolidayEntity(
@@ -168,15 +248,26 @@ data class MatrixHolidayEntity(
     val uuid: String = UUID.randomUUID().toString(),
     val yearMonth: String, // "YYYY-MM"
     val weekNumber: Int,   // 1..5
-    val createdAtMillis: Long = System.currentTimeMillis()
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    @ColumnInfo(defaultValue = "1")
+    val kelasId: Long = 1L
 )
 
 @Keep
 @Entity(
     tableName = "matrix_exemptions",
+    foreignKeys = [
+        ForeignKey(
+            entity = KelasEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["kelasId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
     indices = [
         Index(value = ["uuid"], unique = true),
-        Index(value = ["studentKey", "yearMonth"], unique = true)
+        Index(value = ["kelasId"]),
+        Index(value = ["kelasId", "studentKey", "yearMonth"], unique = true)
     ]
 )
 data class MatrixExemptionEntity(
@@ -188,15 +279,26 @@ data class MatrixExemptionEntity(
     val studentName: String,
     val yearMonth: String, // "YYYY-MM"
     val reason: String = "",
-    val createdAtMillis: Long = System.currentTimeMillis()
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    @ColumnInfo(defaultValue = "1")
+    val kelasId: Long = 1L
 )
 
 @Keep
 @Entity(
     tableName = "member_dues_overrides",
+    foreignKeys = [
+        ForeignKey(
+            entity = KelasEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["kelasId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
     indices = [
         Index(value = ["uuid"], unique = true),
-        Index(value = ["studentKey"], unique = true)
+        Index(value = ["kelasId"]),
+        Index(value = ["kelasId", "studentKey"], unique = true)
     ]
 )
 data class MemberDuesOverrideEntity(
@@ -207,62 +309,130 @@ data class MemberDuesOverrideEntity(
     val studentKey: String,
     val studentName: String,
     val customMonthlyAmount: Long,
-    val updatedAtMillis: Long = System.currentTimeMillis()
+    val updatedAtMillis: Long = System.currentTimeMillis(),
+    @ColumnInfo(defaultValue = "1")
+    val kelasId: Long = 1L
 )
 
 @Dao
 interface MatrixConfigDao {
+    @Query("INSERT OR IGNORE INTO kelas (id, uuid, nama, tahunAjaran, saldoAwal, archivedAt, createdAtMillis, updatedAtMillis) SELECT :kelasId, 'default-kelas-uuid-' || :kelasId, 'Kas Kelas', '2025/2026', 0, NULL, 0, 0 WHERE NOT EXISTS (SELECT 1 FROM kelas WHERE id = :kelasId)")
+    suspend fun ensureClassExistsInternal(kelasId: Long = 1L)
+
     @Query("SELECT * FROM matrix_holidays ORDER BY yearMonth ASC, weekNumber ASC")
     fun observeHolidays(): Flow<List<MatrixHolidayEntity>>
+
+    @Query("SELECT * FROM matrix_holidays WHERE kelasId = :kelasId ORDER BY yearMonth ASC, weekNumber ASC")
+    fun observeHolidaysForClass(kelasId: Long): Flow<List<MatrixHolidayEntity>>
 
     @Query("SELECT * FROM matrix_holidays ORDER BY yearMonth ASC, weekNumber ASC")
     suspend fun getHolidaysSync(): List<MatrixHolidayEntity>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertHoliday(holiday: MatrixHolidayEntity): Long
+    @Query("SELECT * FROM matrix_holidays WHERE kelasId = :kelasId ORDER BY yearMonth ASC, weekNumber ASC")
+    suspend fun getHolidaysForClassSync(kelasId: Long): List<MatrixHolidayEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertHolidays(holidays: List<MatrixHolidayEntity>)
+    suspend fun insertHolidayRaw(holiday: MatrixHolidayEntity): Long
 
-    @Query("DELETE FROM matrix_holidays WHERE yearMonth = :yearMonth AND weekNumber = :weekNumber")
-    suspend fun deleteHoliday(yearMonth: String, weekNumber: Int)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertHolidaysRaw(holidays: List<MatrixHolidayEntity>)
+
+    @Transaction
+    suspend fun insertHoliday(holiday: MatrixHolidayEntity): Long {
+        ensureClassExistsInternal(holiday.kelasId)
+        return insertHolidayRaw(holiday)
+    }
+
+    @Transaction
+    suspend fun insertHolidays(holidays: List<MatrixHolidayEntity>) {
+        holidays.map { it.kelasId }.distinct().forEach { ensureClassExistsInternal(it) }
+        insertHolidaysRaw(holidays)
+    }
+
+    @Query("DELETE FROM matrix_holidays WHERE kelasId = :kelasId AND yearMonth = :yearMonth AND weekNumber = :weekNumber")
+    suspend fun deleteHoliday(yearMonth: String, weekNumber: Int, kelasId: Long = 1L)
 
     @Query("DELETE FROM matrix_holidays")
     suspend fun deleteAllHolidays()
 
+    @Query("DELETE FROM matrix_holidays WHERE kelasId = :kelasId")
+    suspend fun deleteAllHolidaysForClass(kelasId: Long)
+
     @Query("SELECT * FROM matrix_exemptions ORDER BY yearMonth DESC, studentName ASC")
     fun observeExemptions(): Flow<List<MatrixExemptionEntity>>
+
+    @Query("SELECT * FROM matrix_exemptions WHERE kelasId = :kelasId ORDER BY yearMonth DESC, studentName ASC")
+    fun observeExemptionsForClass(kelasId: Long): Flow<List<MatrixExemptionEntity>>
 
     @Query("SELECT * FROM matrix_exemptions ORDER BY yearMonth DESC, studentName ASC")
     suspend fun getExemptionsSync(): List<MatrixExemptionEntity>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertExemption(exemption: MatrixExemptionEntity): Long
+    @Query("SELECT * FROM matrix_exemptions WHERE kelasId = :kelasId ORDER BY yearMonth DESC, studentName ASC")
+    suspend fun getExemptionsForClassSync(kelasId: Long): List<MatrixExemptionEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertExemptions(exemptions: List<MatrixExemptionEntity>)
+    suspend fun insertExemptionRaw(exemption: MatrixExemptionEntity): Long
 
-    @Query("DELETE FROM matrix_exemptions WHERE studentKey = :studentKey AND yearMonth = :yearMonth")
-    suspend fun deleteExemption(studentKey: String, yearMonth: String)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertExemptionsRaw(exemptions: List<MatrixExemptionEntity>)
+
+    @Transaction
+    suspend fun insertExemption(exemption: MatrixExemptionEntity): Long {
+        ensureClassExistsInternal(exemption.kelasId)
+        return insertExemptionRaw(exemption)
+    }
+
+    @Transaction
+    suspend fun insertExemptions(exemptions: List<MatrixExemptionEntity>) {
+        exemptions.map { it.kelasId }.distinct().forEach { ensureClassExistsInternal(it) }
+        insertExemptionsRaw(exemptions)
+    }
+
+    @Query("DELETE FROM matrix_exemptions WHERE kelasId = :kelasId AND studentKey = :studentKey AND yearMonth = :yearMonth")
+    suspend fun deleteExemption(studentKey: String, yearMonth: String, kelasId: Long = 1L)
 
     @Query("DELETE FROM matrix_exemptions")
     suspend fun deleteAllExemptions()
 
+    @Query("DELETE FROM matrix_exemptions WHERE kelasId = :kelasId")
+    suspend fun deleteAllExemptionsForClass(kelasId: Long)
+
     @Query("SELECT * FROM member_dues_overrides ORDER BY studentName ASC")
     fun observeOverrides(): Flow<List<MemberDuesOverrideEntity>>
+
+    @Query("SELECT * FROM member_dues_overrides WHERE kelasId = :kelasId ORDER BY studentName ASC")
+    fun observeOverridesForClass(kelasId: Long): Flow<List<MemberDuesOverrideEntity>>
 
     @Query("SELECT * FROM member_dues_overrides ORDER BY studentName ASC")
     suspend fun getOverridesSync(): List<MemberDuesOverrideEntity>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertOverride(overrideEntity: MemberDuesOverrideEntity): Long
+    @Query("SELECT * FROM member_dues_overrides WHERE kelasId = :kelasId ORDER BY studentName ASC")
+    suspend fun getOverridesForClassSync(kelasId: Long): List<MemberDuesOverrideEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertOverrides(overrides: List<MemberDuesOverrideEntity>)
+    suspend fun insertOverrideRaw(overrideEntity: MemberDuesOverrideEntity): Long
 
-    @Query("DELETE FROM member_dues_overrides WHERE studentKey = :studentKey")
-    suspend fun deleteOverride(studentKey: String)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertOverridesRaw(overrides: List<MemberDuesOverrideEntity>)
+
+    @Transaction
+    suspend fun insertOverride(overrideEntity: MemberDuesOverrideEntity): Long {
+        ensureClassExistsInternal(overrideEntity.kelasId)
+        return insertOverrideRaw(overrideEntity)
+    }
+
+    @Transaction
+    suspend fun insertOverrides(overrides: List<MemberDuesOverrideEntity>) {
+        overrides.map { it.kelasId }.distinct().forEach { ensureClassExistsInternal(it) }
+        insertOverridesRaw(overrides)
+    }
+
+    @Query("DELETE FROM member_dues_overrides WHERE kelasId = :kelasId AND studentKey = :studentKey")
+    suspend fun deleteOverride(studentKey: String, kelasId: Long = 1L)
 
     @Query("DELETE FROM member_dues_overrides")
     suspend fun deleteAllOverrides()
+
+    @Query("DELETE FROM member_dues_overrides WHERE kelasId = :kelasId")
+    suspend fun deleteAllOverridesForClass(kelasId: Long)
 }

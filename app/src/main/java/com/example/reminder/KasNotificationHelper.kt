@@ -61,7 +61,8 @@ object KasNotificationHelper {
         context: Context,
         unpaidCount: Int,
         activeWeekNumber: Int,
-        totalArrearsAmount: Long
+        totalArrearsAmount: Long,
+        detailSummary: String? = null
     ) {
         if (unpaidCount <= 0 && totalArrearsAmount <= 0L) return
         if (!hasNotificationPermission(context)) return
@@ -78,7 +79,7 @@ object KasNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val contentText = buildString {
+        val contentText = detailSummary?.takeIf { it.isNotBlank() } ?: buildString {
             append("$unpaidCount siswa belum bayar M$activeWeekNumber")
             if (totalArrearsAmount > 0L) {
                 append(" • Tunggakan ${formatRupiah(totalArrearsAmount)}")

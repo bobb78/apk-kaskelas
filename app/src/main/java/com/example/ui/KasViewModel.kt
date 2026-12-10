@@ -14,25 +14,31 @@ import com.example.backup.DriveBackupSettings
 import com.example.backup.InspectedBackupData
 import com.example.backup.KasZipBackupEngine
 import com.example.backup.RestoreMode
+import com.example.data.ActiveClassStore
 import com.example.data.AuditAction
 import com.example.data.AuditLogEntity
 import com.example.data.BookLockEntity
 import com.example.data.CashOpnameDenominations
 import com.example.data.CashOpnameEntity
+import com.example.data.ClassSettingsEntity
 import com.example.data.GoalContributionEntity
 import com.example.data.GoalEntity
 import com.example.data.KasCategory
 import com.example.data.KasDatabase
 import com.example.data.KasRepository
+import com.example.data.KelasEntity
 import com.example.data.MatrixExemptionEntity
 import com.example.data.MatrixHolidayEntity
 import com.example.data.MemberContactEntity
 import com.example.data.MemberDuesOverrideEntity
+import com.example.data.MemberEntity
 import com.example.data.MonthlyPeriodSaldo
 import com.example.data.PdfSignatureData
 import com.example.data.RepoActionResult
+import com.example.data.SignatureStorage
 import com.example.data.TransactionEntity
 import com.example.data.TransactionType
+import com.example.data.defaultAcademicYear
 import com.example.data.formatRupiah
 import com.example.reminder.CrossMonthDuesSummary
 import com.example.reminder.DuesMatrixCalculator
@@ -43,6 +49,8 @@ import com.example.reminder.ReminderSettings
 import com.example.reminder.UnpaidSummary
 import com.example.reminder.YearMonthKey
 import com.example.widget.KasWidgetUpdater
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -50,8 +58,11 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -111,17 +122,82 @@ data class ReportAnalyticsData(
     val totalSavingsRate: Float = 0f
 )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class KasViewModel(application: Application) : AndroidViewModel(application) {
 
     private val idLocale = Locale.forLanguageTag("id-ID")
-    private val repository: KasRepository
+    private val database: KasDatabase = KasDatabase.getDatabase(application, viewModelScope)
+    private val repository: KasRepository = KasRepository.fromDatabase(application, database)
+    private val _initialClassSyncDone = MutableStateFlow(false)
+
+    // Multi-Class / Tahun Ajaran State (v3.0.0)
+    val allClasses: StateFlow<List<KelasEntity>> = repository.allClasses.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = emptyList()
+    )
+
+    val activeClassId: StateFlow<Long> = ActiveClassStore.observeActiveClassId(application).stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = 1L
+    )
+
+    val activeClass: StateFlow<KelasEntity?> = activeClassId.flatMapLatest { id ->
+        repository.observeClassById(id)
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = null
+    )
+
+    val isActiveClassArchived: StateFlow<Boolean> = activeClass.map { cls ->
+        cls?.isArchived == true
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = false
+    )
+
+    val classSettings: StateFlow<ClassSettingsEntity?> = activeClassId.flatMapLatest { id ->
+        repository.observeClassSettings(id)
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = null
+    )
+
+    val classMembers: StateFlow<List<MemberEntity>> = activeClassId.flatMapLatest { id ->
+        repository.observeMembersForClass(id)
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = emptyList()
+    )
+
+    val activeMemberNames: StateFlow<List<String>> = classMembers.map { list ->
+        list.filter { it.isActive }.map { it.studentName }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
+
+    val inactiveMemberNames: StateFlow<List<String>> = classMembers.map { list ->
+        list.filter { !it.isActive }.map { it.studentName }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
+
     val allTransactions: StateFlow<List<TransactionEntity>>
 
     val searchQuery = MutableStateFlow("")
     val selectedFilterType = MutableStateFlow(FilterType.ALL)
     val selectedCategoryFilter = MutableStateFlow<String?>(null)
 
-    // Summary calculation derived from all transactions
+    // Summary calculation derived from all transactions + opening saldoAwal
     val summary: StateFlow<KasSummary>
 
     // Filtered transaction list for display
@@ -184,7 +260,7 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
     // Undo delete cache
     private val _lastDeletedTransaction = MutableStateFlow<TransactionEntity?>(null)
 
-    // PDF Digital Signatures (seeded with persisted treasurer/president labels)
+    // PDF Digital Signatures (seeded with persisted treasurer/president labels & per-class PNGs)
     private val _pdfSignatures = MutableStateFlow(
         PdfSignatureData(
             treasurerName = _reminderSettings.value.treasurerNameLabel,
@@ -194,70 +270,140 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
     val pdfSignatures: StateFlow<PdfSignatureData> = _pdfSignatures
 
     init {
-        val database = KasDatabase.getDatabase(application, viewModelScope)
-        repository = KasRepository.fromDatabase(application, database)
+        viewModelScope.launch {
+            repository.ensureInitialClassAndLegacyMigration(application)
+            _initialClassSyncDone.value = true
+        }
 
-        allTransactions = repository.allTransactions.stateIn(
+        // Sync active-class active members -> _studentRoster & widget prefs
+        viewModelScope.launch {
+            combine(_initialClassSyncDone, activeClassId, classMembers) { done, _, members ->
+                done to members
+            }.collect { (done, members) ->
+                if (!done && members.isEmpty()) return@collect
+                val activeNames = members.filter { it.isActive }.map { it.studentName }
+                _studentRoster.value = activeNames
+                KasReminderManager.saveStudentRoster(getApplication(), activeNames)
+            }
+        }
+
+        // Sync per-class settings & digital signatures whenever active class or ClassSettings changes
+        viewModelScope.launch {
+            combine(activeClass, classSettings) { cls, cs -> cls to cs }.collect { (cls, cs) ->
+                if (cls == null && cs == null) return@collect
+                val globalBase = KasReminderManager.getSettings(getApplication())
+                val merged = globalBase.copy(
+                    monthlyTargetAmount = cs?.monthlyTargetAmount ?: globalBase.monthlyTargetAmount,
+                    customNote = cs?.customNote?.ifBlank { globalBase.customNote } ?: globalBase.customNote,
+                    showWeek5 = cs?.showWeek5 ?: globalBase.showWeek5,
+                    personalWaTemplate = cs?.personalWaTemplate?.ifBlank { globalBase.personalWaTemplate }
+                        ?: globalBase.personalWaTemplate,
+                    classNameLabel = cls?.nama?.ifBlank { globalBase.classNameLabel } ?: globalBase.classNameLabel,
+                    treasurerNameLabel = cs?.treasurerNameLabel?.ifBlank { "Bendahara Kelas" }
+                        ?: globalBase.treasurerNameLabel,
+                    presidentNameLabel = cs?.presidentNameLabel?.ifBlank { "Ketua Kelas" }
+                        ?: globalBase.presidentNameLabel
+                )
+                _reminderSettings.value = merged
+                KasReminderManager.saveSettings(getApplication(), merged)
+
+                val tPath = cs?.treasurerSignaturePath.orEmpty()
+                val pPath = cs?.presidentSignaturePath.orEmpty()
+                val (tBitmap, pBitmap) = withContext(Dispatchers.IO) {
+                    SignatureStorage.loadSignatureBitmap(tPath) to SignatureStorage.loadSignatureBitmap(pPath)
+                }
+                _pdfSignatures.value = PdfSignatureData(
+                    treasurerSignature = tBitmap,
+                    presidentSignature = pBitmap,
+                    treasurerName = merged.treasurerNameLabel,
+                    presidentName = merged.presidentNameLabel
+                )
+            }
+        }
+
+        allTransactions = activeClassId.flatMapLatest { id ->
+            repository.observeTransactionsForClass(id)
+        }.stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = emptyList()
         )
 
-        trashedTransactions = repository.trashedTransactions.stateIn(
+        trashedTransactions = activeClassId.flatMapLatest { id ->
+            repository.observeTrashedTransactionsForClass(id)
+        }.stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = emptyList()
         )
 
-        auditLogs = repository.allAuditLogs.stateIn(
+        auditLogs = activeClassId.flatMapLatest { id ->
+            repository.observeAuditLogsForClass(id)
+        }.stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = emptyList()
         )
 
-        cashOpnames = repository.allCashOpnames.stateIn(
+        cashOpnames = activeClassId.flatMapLatest { id ->
+            repository.observeCashOpnamesForClass(id)
+        }.stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = emptyList()
         )
 
-        bookLockState = repository.bookLockState.stateIn(
+        bookLockState = activeClassId.flatMapLatest { id ->
+            repository.observeBookLockForClass(id)
+        }.stateIn(
             scope = viewModelScope,
             started = SharingStarted.Eagerly,
             initialValue = null
         )
 
-        matrixHolidays = repository.matrixHolidays.stateIn(
+        matrixHolidays = activeClassId.flatMapLatest { id ->
+            repository.observeHolidaysForClass(id)
+        }.stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = emptyList()
         )
 
-        matrixExemptions = repository.matrixExemptions.stateIn(
+        matrixExemptions = activeClassId.flatMapLatest { id ->
+            repository.observeExemptionsForClass(id)
+        }.stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = emptyList()
         )
 
-        memberOverrides = repository.memberOverrides.stateIn(
+        memberOverrides = activeClassId.flatMapLatest { id ->
+            repository.observeOverridesForClass(id)
+        }.stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = emptyList()
         )
 
-        memberContacts = repository.allMemberContacts.stateIn(
+        memberContacts = activeClassId.flatMapLatest { id ->
+            repository.observeContactsForClass(id)
+        }.stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = emptyList()
         )
 
-        allGoals = repository.allGoals.stateIn(
+        allGoals = activeClassId.flatMapLatest { id ->
+            repository.observeGoalsForClass(id)
+        }.stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = emptyList()
         )
 
-        allGoalContributions = repository.allGoalContributions.stateIn(
+        allGoalContributions = activeClassId.flatMapLatest { id ->
+            repository.observeGoalContributionsForClass(id)
+        }.stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = emptyList()
@@ -315,16 +461,16 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
             )
         )
 
-        monthlyPeriodSaldo = combine(allTransactions, _selectedReportMonth) { txList, ym ->
-            computeMonthlyPeriodSaldo(txList, ym)
+        monthlyPeriodSaldo = combine(allTransactions, _selectedReportMonth, activeClass) { txList, ym, cls ->
+            computeMonthlyPeriodSaldo(txList, ym, cls?.saldoAwal ?: 0L)
         }.stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
-            initialValue = computeMonthlyPeriodSaldo(emptyList(), _selectedReportMonth.value)
+            initialValue = computeMonthlyPeriodSaldo(emptyList(), _selectedReportMonth.value, 0L)
         )
 
-        summary = allTransactions.combine(MutableStateFlow(Unit)) { txList, _ ->
-            computeSummaryFor(txList)
+        summary = combine(allTransactions, activeClass) { txList, cls ->
+            computeSummaryFor(txList, cls?.saldoAwal ?: 0L)
         }.stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
@@ -367,36 +513,18 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
         )
 
         categoryStats = allTransactions.combine(selectedFilterType) { txList, filterType ->
-            val targetList = when (filterType) {
-                FilterType.ALL -> txList
-                FilterType.INCOME -> txList.filter { it.isIncome }
-                FilterType.EXPENSE -> txList.filter { !it.isIncome }
-            }
-
-            val totalForFilter = targetList.sumOf { it.amount }
-            val grouped = targetList.groupBy { KasCategory.fromString(it.category).name }
-
-            grouped.map { (catName, items) ->
-                val sum = items.sumOf { it.amount }
-                val pct = if (totalForFilter > 0) (sum.toFloat() / totalForFilter) else 0f
-                val catEnum = KasCategory.fromString(catName)
-                CategoryStat(
-                    categoryName = catName,
-                    displayName = catEnum.displayName,
-                    totalAmount = sum,
-                    percentage = pct,
-                    isIncome = items.firstOrNull()?.isIncome ?: true,
-                    count = items.size
-                )
-            }.sortedByDescending { it.totalAmount }
+            com.example.data.KasDomainCalculator.computeCategoryStats(
+                transactions = txList,
+                filterType = filterType
+            )
         }.stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = emptyList()
         )
 
-        analyticsData = allTransactions.combine(summary) { txList, sum ->
-            computeAnalytics(txList, sum)
+        analyticsData = combine(allTransactions, summary, activeClass) { txList, sum, cls ->
+            computeAnalytics(txList, sum, cls?.saldoAwal ?: 0L)
         }.stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
@@ -404,127 +532,25 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    internal fun computeAnalytics(txList: List<TransactionEntity>, sum: KasSummary): ReportAnalyticsData {
-        if (txList.isEmpty()) {
-            return ReportAnalyticsData()
-        }
-
-        // 1. Category stats for income and expense (normalized via KasCategory)
-        val incomeList = txList.filter { it.isIncome }
-        val expenseList = txList.filter { !it.isIncome }
-
-        val totalIncome = sum.totalIncome
-        val totalExpense = sum.totalExpense
-
-        val incomeStats = incomeList.groupBy { KasCategory.fromString(it.category).name }.map { (cat, items) ->
-            val amt = items.sumOf { it.amount }
-            val pct = if (totalIncome > 0) amt.toFloat() / totalIncome else 0f
-            CategoryStat(
-                categoryName = cat,
-                displayName = KasCategory.fromString(cat).displayName,
-                totalAmount = amt,
-                percentage = pct,
-                isIncome = true,
-                count = items.size
-            )
-        }.sortedByDescending { it.totalAmount }
-
-        val expenseStats = expenseList.groupBy { KasCategory.fromString(it.category).name }.map { (cat, items) ->
-            val amt = items.sumOf { it.amount }
-            val pct = if (totalExpense > 0) amt.toFloat() / totalExpense else 0f
-            CategoryStat(
-                categoryName = cat,
-                displayName = KasCategory.fromString(cat).displayName,
-                totalAmount = amt,
-                percentage = pct,
-                isIncome = false,
-                count = items.size
-            )
-        }.sortedByDescending { it.totalAmount }
-
-        // 2. Daily trend points chronologically
-        val sortedAsc = txList.sortedBy { it.dateMillis }
-        val sdf = SimpleDateFormat("dd MMM", idLocale)
-        val dayGrouped = sortedAsc.groupBy { tx ->
-            val cal = Calendar.getInstance().apply { timeInMillis = tx.dateMillis }
-            cal.set(Calendar.HOUR_OF_DAY, 0)
-            cal.set(Calendar.MINUTE, 0)
-            cal.set(Calendar.SECOND, 0)
-            cal.set(Calendar.MILLISECOND, 0)
-            cal.timeInMillis
-        }
-
-        var runningBalance = 0L
-        val trendPoints = dayGrouped.map { (dayMillis, dayTxs) ->
-            val dayIncome = dayTxs.filter { it.isIncome }.sumOf { it.amount }
-            val dayExpense = dayTxs.filter { !it.isIncome }.sumOf { it.amount }
-            runningBalance += (dayIncome - dayExpense)
-            TimeTrendPoint(
-                label = sdf.format(Date(dayMillis)),
-                income = dayIncome,
-                expense = dayExpense,
-                balance = runningBalance,
-                timestamp = dayMillis
-            )
-        }
-
-        // 3. Monthly balance trend points chronologically
-        val monthlyTrendPoints = computeMonthlyTrends(sortedAsc)
-
-        val avgAmount = if (txList.isNotEmpty()) txList.sumOf { it.amount } / txList.size else 0L
-        val savingsRate = if (totalIncome > 0) ((totalIncome - totalExpense).toFloat() / totalIncome).coerceAtLeast(0f) else 0f
-
-        return ReportAnalyticsData(
-            trendPoints = trendPoints,
-            monthlyTrendPoints = monthlyTrendPoints,
-            incomeCategoryStats = incomeStats,
-            expenseCategoryStats = expenseStats,
-            highestExpenseCategory = expenseStats.firstOrNull(),
-            highestIncomeCategory = incomeStats.firstOrNull(),
-            averageTransactionAmount = avgAmount,
-            totalSavingsRate = savingsRate
+    internal fun computeAnalytics(
+        txList: List<TransactionEntity>,
+        sum: KasSummary,
+        openingSaldo: Long = 0L
+    ): ReportAnalyticsData {
+        return com.example.data.KasDomainCalculator.computeAnalytics(
+            transactions = txList,
+            openingSaldo = openingSaldo
         )
     }
 
-    internal fun computeMonthlyTrends(txList: List<TransactionEntity>): List<MonthlyTrendPoint> {
-        if (txList.isEmpty()) return emptyList()
-
-        val sortedAsc = txList.sortedBy { it.dateMillis }
-        val keyFmt = SimpleDateFormat("yyyy-MM", Locale.US)
-        val shortFmt = SimpleDateFormat("MMM ''yy", idLocale)
-        val fullFmt = SimpleDateFormat("MMMM yyyy", idLocale)
-
-        val monthGrouped = sortedAsc.groupBy { tx ->
-            val cal = Calendar.getInstance().apply {
-                timeInMillis = tx.dateMillis
-                set(Calendar.DAY_OF_MONTH, 1)
-                set(Calendar.HOUR_OF_DAY, 0)
-                set(Calendar.MINUTE, 0)
-                set(Calendar.SECOND, 0)
-                set(Calendar.MILLISECOND, 0)
-            }
-            cal.timeInMillis
-        }
-
-        var cumulativeBalance = 0L
-        return monthGrouped.entries.sortedBy { it.key }.map { (monthStartMillis, monthTxs) ->
-            val monthDate = Date(monthStartMillis)
-            val mIncome = monthTxs.filter { it.isIncome }.sumOf { it.amount }
-            val mExpense = monthTxs.filter { !it.isIncome }.sumOf { it.amount }
-            val net = mIncome - mExpense
-            cumulativeBalance += net
-            MonthlyTrendPoint(
-                monthKey = keyFmt.format(monthDate),
-                label = shortFmt.format(monthDate),
-                fullLabel = fullFmt.format(monthDate),
-                income = mIncome,
-                expense = mExpense,
-                netChange = net,
-                endingBalance = cumulativeBalance,
-                transactionCount = monthTxs.size,
-                timestamp = monthStartMillis
-            )
-        }
+    internal fun computeMonthlyTrends(
+        txList: List<TransactionEntity>,
+        openingSaldo: Long = 0L
+    ): List<MonthlyTrendPoint> {
+        return com.example.data.KasDomainCalculator.computeMonthlyTrends(
+            transactions = txList,
+            openingSaldo = openingSaldo
+        )
     }
 
     fun setSearchQuery(query: String) {
@@ -603,7 +629,8 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
                 dateMillis = dateMillis,
                 personName = personName.trim(),
                 notes = notes.trim(),
-                receiptUri = receiptUri
+                receiptUri = receiptUri,
+                kelasId = activeClassId.value
             )
             when (val res = repository.insertTransactionSafely(entity)) {
                 is RepoActionResult.Success -> {
@@ -740,35 +767,14 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
 
     fun computeMonthlyPeriodSaldo(
         txList: List<TransactionEntity>,
-        ym: YearMonthKey
+        ym: YearMonthKey,
+        openingSaldo: Long = 0L
     ): MonthlyPeriodSaldo {
-        val monthStart = Calendar.getInstance().apply {
-            clear()
-            set(ym.year, ym.month, 1, 0, 0, 0)
-            set(Calendar.MILLISECOND, 0)
-        }.timeInMillis
-        val monthEnd = KasRepository.monthEndMillis(ym)
-
-        var opening = 0L
-        var monthIncome = 0L
-        var monthExpense = 0L
-        for (tx in txList) {
-            if (tx.isDeleted) continue
-            when {
-                tx.dateMillis < monthStart -> {
-                    opening += if (tx.isIncome) tx.amount else -tx.amount
-                }
-                tx.dateMillis in monthStart..monthEnd -> {
-                    if (tx.isIncome) monthIncome += tx.amount else monthExpense += tx.amount
-                }
-            }
-        }
-        return MonthlyPeriodSaldo(
-            monthLabel = ym.formatLong(idLocale),
-            openingBalance = opening,
-            monthIncome = monthIncome,
-            monthExpense = monthExpense,
-            closingBalance = opening + monthIncome - monthExpense
+        return com.example.data.KasDomainCalculator.computeMonthlyPeriodSaldo(
+            transactions = txList,
+            ym = ym,
+            openingSaldo = openingSaldo,
+            locale = idLocale
         )
     }
 
@@ -797,7 +803,8 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
                 cashBalanceAtTime = cashBalance,
                 denominationJson = if (isManualTotal) "" else denominations.toJsonString(),
                 isManualTotal = isManualTotal,
-                notes = notes.trim()
+                notes = notes.trim(),
+                kelasId = activeClassId.value
             )
             when (val res = repository.saveOpnameSafely(entity)) {
                 is RepoActionResult.Success -> {
@@ -817,7 +824,14 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
         onResult: (Boolean, String) -> Unit
     ) {
         viewModelScope.launch {
-            when (val res = repository.createOpnameAdjustmentTransactionSafely(differenceAmount, dateMillis, notes)) {
+            when (
+                val res = repository.createOpnameAdjustmentTransactionSafely(
+                    differenceAmount = differenceAmount,
+                    dateMillis = dateMillis,
+                    notes = notes,
+                    kelasId = activeClassId.value
+                )
+            ) {
                 is RepoActionResult.Success -> {
                     DriveBackupManager.scheduleDebouncedBackupOnDataChange(getApplication())
                     onResult(true, "Transaksi penyesuaian opname berhasil dicatat!")
@@ -835,7 +849,7 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         viewModelScope.launch {
             val monthEnd = KasRepository.monthEndMillis(ym)
-            when (val res = repository.lockBookToDateSafely(monthEnd, reason)) {
+            when (val res = repository.lockBookToDateSafely(monthEnd, reason, activeClassId.value)) {
                 is RepoActionResult.Success -> {
                     DriveBackupManager.scheduleDebouncedBackupOnDataChange(getApplication())
                     onResult(true, res.message)
@@ -848,7 +862,7 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
 
     fun unlockBook(reason: String, onResult: (Boolean, String) -> Unit) {
         viewModelScope.launch {
-            when (val res = repository.unlockBookSafely(reason)) {
+            when (val res = repository.unlockBookSafely(reason, activeClassId.value)) {
                 is RepoActionResult.Success -> {
                     DriveBackupManager.scheduleDebouncedBackupOnDataChange(getApplication())
                     onResult(true, res.message)
@@ -880,7 +894,13 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
         onResult: ((Boolean, String) -> Unit)? = null
     ) {
         viewModelScope.launch {
-            when (val res = repository.toggleMatrixHolidaySafely(yearMonth.toStorageString(), weekNumber)) {
+            when (
+                val res = repository.toggleMatrixHolidaySafely(
+                    yearMonth = yearMonth.toStorageString(),
+                    weekNumber = weekNumber,
+                    kelasId = activeClassId.value
+                )
+            ) {
                 is RepoActionResult.Success -> {
                     DriveBackupManager.scheduleDebouncedBackupOnDataChange(getApplication())
                     val msg = if (res.data) {
@@ -909,7 +929,14 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
         onResult: (Boolean, String) -> Unit
     ) {
         viewModelScope.launch {
-            when (val res = repository.setStudentExemptionSafely(studentName, yearMonth.toStorageString(), reason)) {
+            when (
+                val res = repository.setStudentExemptionSafely(
+                    studentName = studentName,
+                    yearMonth = yearMonth.toStorageString(),
+                    reason = reason,
+                    kelasId = activeClassId.value
+                )
+            ) {
                 is RepoActionResult.Success -> {
                     DriveBackupManager.scheduleDebouncedBackupOnDataChange(getApplication())
                     onResult(true, "$studentName dibebaskan untuk ${yearMonth.formatLong(idLocale)}.")
@@ -926,7 +953,13 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
         onResult: (Boolean, String) -> Unit
     ) {
         viewModelScope.launch {
-            when (val res = repository.clearStudentExemptionSafely(studentName, yearMonth.toStorageString())) {
+            when (
+                val res = repository.clearStudentExemptionSafely(
+                    studentName = studentName,
+                    yearMonth = yearMonth.toStorageString(),
+                    kelasId = activeClassId.value
+                )
+            ) {
                 is RepoActionResult.Success -> {
                     DriveBackupManager.scheduleDebouncedBackupOnDataChange(getApplication())
                     onResult(true, "Pembebasan $studentName untuk ${yearMonth.formatLong(idLocale)} dibatalkan.")
@@ -943,7 +976,13 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
         onResult: (Boolean, String) -> Unit
     ) {
         viewModelScope.launch {
-            when (val res = repository.setMemberDuesOverrideSafely(studentName, customMonthlyAmount)) {
+            when (
+                val res = repository.setMemberDuesOverrideSafely(
+                    studentName = studentName,
+                    customMonthlyAmount = customMonthlyAmount,
+                    kelasId = activeClassId.value
+                )
+            ) {
                 is RepoActionResult.Success -> {
                     DriveBackupManager.scheduleDebouncedBackupOnDataChange(getApplication())
                     onResult(true, "Nominal iuran $studentName diubah menjadi ${formatRupiah(customMonthlyAmount)}/bln.")
@@ -959,7 +998,12 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
         onResult: (Boolean, String) -> Unit
     ) {
         viewModelScope.launch {
-            when (val res = repository.clearMemberDuesOverrideSafely(studentName)) {
+            when (
+                val res = repository.clearMemberDuesOverrideSafely(
+                    studentName = studentName,
+                    kelasId = activeClassId.value
+                )
+            ) {
                 is RepoActionResult.Success -> {
                     DriveBackupManager.scheduleDebouncedBackupOnDataChange(getApplication())
                     onResult(true, "Nominal iuran $studentName dikembalikan ke standar kelas.")
@@ -1077,8 +1121,8 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val cleanTitle = title.trim()
             val cleanTarget = targetAmount.coerceAtLeast(1000L)
-            if (existingGoal != null) {
-                repository.updateGoal(
+            val res = if (existingGoal != null) {
+                repository.updateGoalSafely(
                     existingGoal.copy(
                         title = cleanTitle,
                         targetAmount = cleanTarget,
@@ -1090,7 +1134,7 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 )
             } else {
-                repository.insertGoal(
+                repository.insertGoalSafely(
                     GoalEntity(
                         title = cleanTitle,
                         targetAmount = cleanTarget,
@@ -1098,18 +1142,26 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
                         iconKey = iconKey,
                         categoryLabel = categoryLabel,
                         targetDateMillis = targetDateMillis,
-                        notes = notes.trim()
+                        notes = notes.trim(),
+                        kelasId = activeClassId.value
                     )
                 )
             }
-            DriveBackupManager.scheduleDebouncedBackupOnDataChange(getApplication())
+            when (res) {
+                is RepoActionResult.Success -> DriveBackupManager.scheduleDebouncedBackupOnDataChange(getApplication())
+                is RepoActionResult.BlockedByLock -> _actionMessage.tryEmit(res.message)
+                is RepoActionResult.Error -> _actionMessage.tryEmit(res.message)
+            }
         }
     }
 
     fun deleteGoal(goal: GoalEntity) {
         viewModelScope.launch {
-            repository.deleteGoal(goal)
-            DriveBackupManager.scheduleDebouncedBackupOnDataChange(getApplication())
+            when (val res = repository.deleteGoalSafely(goal)) {
+                is RepoActionResult.Success -> DriveBackupManager.scheduleDebouncedBackupOnDataChange(getApplication())
+                is RepoActionResult.BlockedByLock -> _actionMessage.tryEmit(res.message)
+                is RepoActionResult.Error -> _actionMessage.tryEmit(res.message)
+            }
         }
     }
 
@@ -1146,19 +1198,86 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- PDF Digital Signature & Official Receipt Issuance (v2.4.0) ---
+    // --- PDF Digital Signature & Official Receipt Issuance (v2.4.0 / persistent v3.0.0) ---
 
-    fun updatePdfSignatures(signatures: PdfSignatureData, classNameLabel: String? = null) {
-        _pdfSignatures.value = signatures
-        val current = _reminderSettings.value
-        val next = current.copy(
-            treasurerNameLabel = signatures.treasurerName.trim().ifBlank { "Bendahara Kelas" },
-            presidentNameLabel = signatures.presidentName.trim().ifBlank { "Ketua Kelas" },
-            classNameLabel = classNameLabel?.trim()?.takeIf { it.isNotBlank() } ?: current.classNameLabel
-        )
-        if (next != current) {
-            KasReminderManager.saveSettings(getApplication(), next)
-            _reminderSettings.value = next
+    fun updatePdfSignatures(
+        signatures: PdfSignatureData,
+        classNameLabel: String? = null,
+        schoolName: String? = null
+    ) {
+        val currentClsId = activeClassId.value
+        viewModelScope.launch {
+            val archiveErr = repository.checkClassEditable(currentClsId, "mengubah tanda tangan digital kelas")
+            if (archiveErr != null) {
+                _actionMessage.tryEmit(archiveErr)
+                return@launch
+            }
+            val app = getApplication<Application>()
+            val cls = activeClass.value ?: repository.getClassByIdSync(currentClsId)
+            val clsUuid = cls?.uuid?.ifBlank { "default-kelas-uuid-$currentClsId" } ?: "default-kelas-uuid-$currentClsId"
+
+            val (tPath, pPath) = withContext(Dispatchers.IO) {
+                val t = SignatureStorage.saveSignatureBitmap(
+                    app,
+                    clsUuid,
+                    SignatureStorage.ROLE_TREASURER,
+                    signatures.treasurerSignature
+                )
+                val p = SignatureStorage.saveSignatureBitmap(
+                    app,
+                    clsUuid,
+                    SignatureStorage.ROLE_PRESIDENT,
+                    signatures.presidentSignature
+                )
+                t to p
+            }
+
+            val existingCs = classSettings.value ?: repository.getClassSettingsSync(currentClsId)
+                ?: ClassSettingsEntity(kelasId = currentClsId)
+            val cleanTreasurer = signatures.treasurerName.trim().ifBlank { "Bendahara Kelas" }
+            val cleanPresident = signatures.presidentName.trim().ifBlank { "Ketua Kelas" }
+            val cleanClassName = classNameLabel?.trim()?.takeIf { it.isNotBlank() }
+                ?: cls?.nama
+                ?: _reminderSettings.value.classNameLabel
+            val cleanSchool = schoolName?.trim() ?: existingCs.namaSekolah
+
+            val updatedCs = existingCs.copy(
+                kelasId = currentClsId,
+                namaSekolah = cleanSchool,
+                treasurerNameLabel = cleanTreasurer,
+                presidentNameLabel = cleanPresident,
+                treasurerSignaturePath = tPath,
+                presidentSignaturePath = pPath
+            )
+            if (cls != null && cleanClassName != cls.nama) {
+                repository.updateClassInfoAndSettingsSafely(
+                    kelasId = currentClsId,
+                    nama = cleanClassName,
+                    tahunAjaran = cls.tahunAjaran,
+                    saldoAwal = cls.saldoAwal,
+                    namaSekolah = cleanSchool,
+                    monthlyTargetAmount = updatedCs.monthlyTargetAmount,
+                    customNote = updatedCs.customNote,
+                    showWeek5 = updatedCs.showWeek5,
+                    personalWaTemplate = updatedCs.personalWaTemplate,
+                    treasurerNameLabel = cleanTreasurer,
+                    presidentNameLabel = cleanPresident
+                )
+            }
+            repository.updateClassSettingsEntitySafely(updatedCs)
+
+            _pdfSignatures.value = signatures.copy(
+                treasurerName = cleanTreasurer,
+                presidentName = cleanPresident
+            )
+            val nextReminder = _reminderSettings.value.copy(
+                treasurerNameLabel = cleanTreasurer,
+                presidentNameLabel = cleanPresident,
+                classNameLabel = cleanClassName
+            )
+            KasReminderManager.saveSettings(app, nextReminder)
+            _reminderSettings.value = nextReminder
+            DriveBackupManager.scheduleDebouncedBackupOnDataChange(app)
         }
     }
 
@@ -1181,7 +1300,13 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
         onResult: (Boolean, String) -> Unit
     ) {
         viewModelScope.launch {
-            when (val res = repository.upsertMemberContactSafely(studentName, rawWaInput)) {
+            when (
+                val res = repository.upsertMemberContactSafely(
+                    studentName = studentName,
+                    rawWaInput = rawWaInput,
+                    kelasId = activeClassId.value
+                )
+            ) {
                 is RepoActionResult.Success -> {
                     DriveBackupManager.scheduleDebouncedBackupOnDataChange(getApplication())
                     onResult(true, res.message)
@@ -1194,7 +1319,10 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
 
     fun markStudentBilledToday(studentName: String) {
         viewModelScope.launch {
-            repository.markMemberBilledTodaySafely(studentName)
+            repository.markMemberBilledTodaySafely(
+                studentName = studentName,
+                kelasId = activeClassId.value
+            )
         }
     }
 
@@ -1204,22 +1332,13 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
         _reminderSettings.value = _reminderSettings.value.copy(oemTipShown = true)
     }
 
-    fun computeSummaryFor(txList: List<TransactionEntity>): KasSummary {
-        var income = 0L
-        var expense = 0L
-        for (tx in txList) {
-            if (tx.isDeleted) continue
-            if (tx.isIncome) {
-                income += tx.amount
-            } else {
-                expense += tx.amount
-            }
-        }
-        return KasSummary(
-            totalIncome = income,
-            totalExpense = expense,
-            balance = income - expense,
-            totalCount = txList.count { !it.isDeleted }
+    fun computeSummaryFor(
+        txList: List<TransactionEntity>,
+        openingSaldo: Long = 0L
+    ): KasSummary {
+        return com.example.data.KasDomainCalculator.computeSummary(
+            transactions = txList,
+            openingSaldo = openingSaldo
         )
     }
 
@@ -1239,28 +1358,37 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun addStudentsToRoster(rawNames: String): Int {
+        if (isActiveClassArchived.value) {
+            _actionMessage.tryEmit("Kelas sedang diarsipkan (mode baca-saja). Buka kembali arsip untuk menambah anggota.")
+            return 0
+        }
         val entries = KasReminderManager.parseStudentNames(rawNames)
         if (entries.isEmpty()) return 0
-        val current = _studentRoster.value.toMutableList()
+        val existingRoster = if (classMembers.value.isNotEmpty()) {
+            classMembers.value.map { it.studentName }
+        } else {
+            _studentRoster.value
+        }
+        val currentActive = _studentRoster.value.toMutableList()
         var added = 0
-        val addedNames = mutableListOf<String>()
+        val addedEntries = mutableListOf<String>()
         for (entry in entries) {
-            if (current.none { it.equals(entry, ignoreCase = true) }) {
-                current.add(entry)
-                addedNames.add(entry)
+            if (existingRoster.none { it.equals(entry, ignoreCase = true) }) {
+                currentActive.add(entry)
+                addedEntries.add(entry)
                 added++
             }
         }
         if (added > 0) {
-            KasReminderManager.saveStudentRoster(getApplication(), current)
-            _studentRoster.value = KasReminderManager.getStudentRoster(getApplication())
+            _studentRoster.value = currentActive
+            KasReminderManager.saveStudentRoster(getApplication(), currentActive)
+            val targetKelasId = activeClassId.value
             viewModelScope.launch {
-                repository.recordConfigOrRosterAudit(
-                    entityType = "ANGGOTA",
-                    entityUuid = "roster_add_${System.currentTimeMillis()}",
-                    action = AuditAction.BUAT,
-                    summary = "Tambah $added anggota: ${addedNames.take(5).joinToString(", ")}"
-                )
+                when (val res = repository.addMembersToClassSafely(targetKelasId, addedEntries)) {
+                    is RepoActionResult.BlockedByLock -> _actionMessage.tryEmit(res.message)
+                    is RepoActionResult.Error -> _actionMessage.tryEmit(res.message)
+                    is RepoActionResult.Success -> Unit
+                }
             }
             DriveBackupManager.scheduleDebouncedBackupOnDataChange(getApplication())
             KasWidgetUpdater.requestUpdateAll(getApplication())
@@ -1269,19 +1397,48 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun removeStudentFromRoster(name: String) {
+        if (isActiveClassArchived.value) {
+            _actionMessage.tryEmit("Kelas sedang diarsipkan (mode baca-saja). Buka kembali arsip untuk menghapus anggota.")
+            return
+        }
         val updated = _studentRoster.value.filterNot { it.equals(name, ignoreCase = true) }
         KasReminderManager.saveStudentRoster(getApplication(), updated)
         _studentRoster.value = updated
+        val targetKelasId = activeClassId.value
         viewModelScope.launch {
-            repository.recordConfigOrRosterAudit(
-                entityType = "ANGGOTA",
-                entityUuid = "roster_del_${UUID.randomUUID()}",
-                action = AuditAction.HAPUS,
-                summary = "Hapus anggota dari daftar: $name"
-            )
+            when (val res = repository.removeMemberFromClassSafely(targetKelasId, name)) {
+                is RepoActionResult.BlockedByLock -> _actionMessage.tryEmit(res.message)
+                is RepoActionResult.Error -> _actionMessage.tryEmit(res.message)
+                is RepoActionResult.Success -> Unit
+            }
         }
         DriveBackupManager.scheduleDebouncedBackupOnDataChange(getApplication())
         KasWidgetUpdater.requestUpdateAll(getApplication())
+    }
+
+    fun setMemberActiveStatus(
+        studentName: String,
+        isActive: Boolean,
+        onResult: ((Boolean, String) -> Unit)? = null
+    ) {
+        val targetKelasId = activeClassId.value
+        viewModelScope.launch {
+            when (val res = repository.setMemberActiveStatusSafely(targetKelasId, studentName, isActive)) {
+                is RepoActionResult.Success -> {
+                    DriveBackupManager.scheduleDebouncedBackupOnDataChange(getApplication())
+                    _actionMessage.tryEmit(res.message)
+                    onResult?.invoke(true, res.message)
+                }
+                is RepoActionResult.BlockedByLock -> {
+                    _actionMessage.tryEmit(res.message)
+                    onResult?.invoke(false, res.message)
+                }
+                is RepoActionResult.Error -> {
+                    _actionMessage.tryEmit(res.message)
+                    onResult?.invoke(false, res.message)
+                }
+            }
+        }
     }
 
     fun markStudentPaidThisMonth(
@@ -1306,17 +1463,56 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
     fun updateReminderSettings(newSettings: ReminderSettings) {
         val app = getApplication<Application>()
         val prev = _reminderSettings.value
-        KasReminderManager.saveSettings(app, newSettings)
-        _reminderSettings.value = newSettings
+        val classFieldsChanged = prev.monthlyTargetAmount != newSettings.monthlyTargetAmount ||
+            prev.customNote != newSettings.customNote ||
+            prev.showWeek5 != newSettings.showWeek5 ||
+            prev.personalWaTemplate != newSettings.personalWaTemplate ||
+            prev.classNameLabel != newSettings.classNameLabel ||
+            prev.treasurerNameLabel != newSettings.treasurerNameLabel ||
+            prev.presidentNameLabel != newSettings.presidentNameLabel
+
+        val finalSettings = if (classFieldsChanged && isActiveClassArchived.value) {
+            _actionMessage.tryEmit("Kelas sedang diarsipkan (baca-saja). Hanya jadwal pengingat global yang diperbarui.")
+            newSettings.copy(
+                monthlyTargetAmount = prev.monthlyTargetAmount,
+                customNote = prev.customNote,
+                showWeek5 = prev.showWeek5,
+                personalWaTemplate = prev.personalWaTemplate,
+                classNameLabel = prev.classNameLabel,
+                treasurerNameLabel = prev.treasurerNameLabel,
+                presidentNameLabel = prev.presidentNameLabel
+            )
+        } else {
+            newSettings
+        }
+
+        KasReminderManager.saveSettings(app, finalSettings)
+        _reminderSettings.value = finalSettings
         KasReminderScheduler.rescheduleAll(app)
         KasWidgetUpdater.requestUpdateAll(app)
-        if (prev != newSettings) {
+
+        if (classFieldsChanged && !isActiveClassArchived.value) {
+            val targetKelasId = activeClassId.value
             viewModelScope.launch {
+                val baseCs = classSettings.value ?: repository.getClassSettingsSync(targetKelasId)
+                    ?: ClassSettingsEntity(kelasId = targetKelasId)
+                repository.updateClassSettingsEntitySafely(
+                    baseCs.copy(
+                        kelasId = targetKelasId,
+                        monthlyTargetAmount = finalSettings.monthlyTargetAmount,
+                        customNote = finalSettings.customNote,
+                        showWeek5 = finalSettings.showWeek5,
+                        personalWaTemplate = finalSettings.personalWaTemplate,
+                        treasurerNameLabel = finalSettings.treasurerNameLabel,
+                        presidentNameLabel = finalSettings.presidentNameLabel
+                    )
+                )
                 repository.recordConfigOrRosterAudit(
                     entityType = "MATRIKS",
-                    entityUuid = "settings_${System.currentTimeMillis()}",
+                    entityUuid = "settings_${targetKelasId}_${System.currentTimeMillis()}",
                     action = AuditAction.UBAH,
-                    summary = "Ubah pengaturan iuran & pengingat (target ${formatRupiah(newSettings.monthlyTargetAmount)}, minggu ke-5=${if (newSettings.showWeek5) "Aktif" else "Mati"})"
+                    summary = "Ubah pengaturan iuran & pengingat (target ${formatRupiah(finalSettings.monthlyTargetAmount)}, minggu ke-5=${if (finalSettings.showWeek5) "Aktif" else "Mati"})",
+                    kelasId = targetKelasId
                 )
             }
         }
@@ -1341,6 +1537,7 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         viewModelScope.launch {
             val now = System.currentTimeMillis()
+            val targetKelasId = activeClassId.value
             val txList = studentNames.mapIndexed { index, name ->
                 TransactionEntity(
                     type = TransactionType.PEMASUKAN.name,
@@ -1349,7 +1546,8 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
                     category = KasCategory.IURAN_MINGGUAN.name,
                     dateMillis = now + index,
                     personName = name.trim(),
-                    notes = notes
+                    notes = notes,
+                    kelasId = targetKelasId
                 )
             }
             when (val res = repository.insertTransactionsBatchSafely(txList, "Catat Iuran Cepat")) {
@@ -1365,6 +1563,152 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
                     _actionMessage.tryEmit(res.message)
                     onResult?.invoke(false, res.message)
                 }
+            }
+        }
+    }
+
+    // --- Multi-Class & Tutup Tahun Ajaran Actions (v3.0.0) ---
+
+    fun selectActiveClass(kelasId: Long, onDone: (() -> Unit)? = null) {
+        viewModelScope.launch {
+            ActiveClassStore.setActiveClassId(getApplication(), kelasId)
+            KasWidgetUpdater.requestUpdateAll(getApplication())
+            onDone?.invoke()
+        }
+    }
+
+    fun createNewClass(
+        nama: String,
+        tahunAjaran: String = defaultAcademicYear(),
+        saldoAwal: Long = 0L,
+        namaSekolah: String = "",
+        monthlyTargetAmount: Long = _reminderSettings.value.monthlyTargetAmount,
+        switchToNewClass: Boolean = true,
+        onResult: (Boolean, String, KelasEntity?) -> Unit
+    ) {
+        viewModelScope.launch {
+            when (
+                val res = repository.createClassSafely(
+                    nama = nama,
+                    tahunAjaran = tahunAjaran,
+                    saldoAwal = saldoAwal,
+                    namaSekolah = namaSekolah,
+                    monthlyTargetAmount = monthlyTargetAmount,
+                    treasurerNameLabel = _reminderSettings.value.treasurerNameLabel,
+                    presidentNameLabel = _reminderSettings.value.presidentNameLabel
+                )
+            ) {
+                is RepoActionResult.Success -> {
+                    if (switchToNewClass) {
+                        ActiveClassStore.setActiveClassId(getApplication(), res.data.id)
+                    }
+                    DriveBackupManager.scheduleDebouncedBackupOnDataChange(getApplication())
+                    onResult(true, res.message, res.data)
+                }
+                is RepoActionResult.BlockedByLock -> onResult(false, res.message, null)
+                is RepoActionResult.Error -> onResult(false, res.message, null)
+            }
+        }
+    }
+
+    fun updateActiveClassProfile(
+        nama: String,
+        tahunAjaran: String,
+        saldoAwal: Long,
+        namaSekolah: String,
+        monthlyTargetAmount: Long = _reminderSettings.value.monthlyTargetAmount,
+        customNote: String = _reminderSettings.value.customNote,
+        showWeek5: Boolean = _reminderSettings.value.showWeek5,
+        personalWaTemplate: String = _reminderSettings.value.personalWaTemplate,
+        treasurerNameLabel: String = _reminderSettings.value.treasurerNameLabel,
+        presidentNameLabel: String = _reminderSettings.value.presidentNameLabel,
+        onResult: (Boolean, String) -> Unit
+    ) {
+        val targetId = activeClassId.value
+        viewModelScope.launch {
+            when (
+                val res = repository.updateClassInfoAndSettingsSafely(
+                    kelasId = targetId,
+                    nama = nama,
+                    tahunAjaran = tahunAjaran,
+                    saldoAwal = saldoAwal,
+                    namaSekolah = namaSekolah,
+                    monthlyTargetAmount = monthlyTargetAmount,
+                    customNote = customNote,
+                    showWeek5 = showWeek5,
+                    personalWaTemplate = personalWaTemplate,
+                    treasurerNameLabel = treasurerNameLabel,
+                    presidentNameLabel = presidentNameLabel
+                )
+            ) {
+                is RepoActionResult.Success -> {
+                    DriveBackupManager.scheduleDebouncedBackupOnDataChange(getApplication())
+                    onResult(true, res.message)
+                }
+                is RepoActionResult.BlockedByLock -> onResult(false, res.message)
+                is RepoActionResult.Error -> onResult(false, res.message)
+            }
+        }
+    }
+
+    fun archiveClass(
+        kelasId: Long = activeClassId.value,
+        onResult: (Boolean, String) -> Unit
+    ) {
+        viewModelScope.launch {
+            when (val res = repository.archiveClassSafely(kelasId)) {
+                is RepoActionResult.Success -> {
+                    DriveBackupManager.scheduleDebouncedBackupOnDataChange(getApplication())
+                    onResult(true, res.message)
+                }
+                is RepoActionResult.BlockedByLock -> onResult(false, res.message)
+                is RepoActionResult.Error -> onResult(false, res.message)
+            }
+        }
+    }
+
+    fun unarchiveClass(
+        kelasId: Long = activeClassId.value,
+        onResult: (Boolean, String) -> Unit
+    ) {
+        viewModelScope.launch {
+            when (val res = repository.unarchiveClassSafely(kelasId)) {
+                is RepoActionResult.Success -> {
+                    DriveBackupManager.scheduleDebouncedBackupOnDataChange(getApplication())
+                    onResult(true, res.message)
+                }
+                is RepoActionResult.BlockedByLock -> onResult(false, res.message)
+                is RepoActionResult.Error -> onResult(false, res.message)
+            }
+        }
+    }
+
+    fun createNextYearClassFromExisting(
+        sourceKelasId: Long = activeClassId.value,
+        newName: String,
+        newTahunAjaran: String,
+        archiveSourceClass: Boolean = true,
+        switchToNewClass: Boolean = true,
+        onResult: (Boolean, String, KelasEntity?) -> Unit
+    ) {
+        viewModelScope.launch {
+            when (
+                val res = repository.createNextYearClassFromExistingSafely(
+                    sourceKelasId = sourceKelasId,
+                    newName = newName,
+                    newTahunAjaran = newTahunAjaran,
+                    archiveSourceClass = archiveSourceClass
+                )
+            ) {
+                is RepoActionResult.Success -> {
+                    if (switchToNewClass) {
+                        ActiveClassStore.setActiveClassId(getApplication(), res.data.id)
+                    }
+                    DriveBackupManager.scheduleDebouncedBackupOnDataChange(getApplication())
+                    onResult(true, res.message, res.data)
+                }
+                is RepoActionResult.BlockedByLock -> onResult(false, res.message, null)
+                is RepoActionResult.Error -> onResult(false, res.message, null)
             }
         }
     }
@@ -1641,7 +1985,8 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
             val result = DriveBackupManager.createLocalZipBackup(
                 context = app,
                 password = password,
-                saveToArchive = true
+                saveToArchive = true,
+                database = database
             )
             _driveBackupSettings.value = DriveBackupManager.getSettings(app)
             _backupUiState.value = _backupUiState.value.copy(
@@ -1673,7 +2018,8 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
                 context = app,
                 rawBytes = rawBytes,
                 sourceLabel = sourceLabel,
-                password = password
+                password = password,
+                database = database
             )
             _backupUiState.value = _backupUiState.value.copy(
                 isBusy = false,
@@ -1698,7 +2044,8 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
                 DriveBackupManager.executeInspectedRestore(
                     context = app,
                     inspected = inspected,
-                    mode = mode
+                    mode = mode,
+                    database = database
                 )
             }
             _studentRoster.value = KasReminderManager.getStudentRoster(app)
@@ -1739,7 +2086,7 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
                 isBusy = true,
                 busyMessage = "Menyiapkan file backup JSON lokal..."
             )
-            val result = DriveBackupManager.exportLocalBackupJson(app)
+            val result = DriveBackupManager.exportLocalBackupJson(app, database = database)
             _backupUiState.value = _backupUiState.value.copy(
                 isBusy = false,
                 busyMessage = null
@@ -1759,7 +2106,7 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
                 isBusy = true,
                 busyMessage = "Memulihkan data dari file JSON..."
             )
-            val result = DriveBackupManager.restoreFromLocalJson(app, rawJson, mode)
+            val result = DriveBackupManager.restoreFromLocalJson(app, rawJson, mode, database = database)
             _studentRoster.value = KasReminderManager.getStudentRoster(app)
             _reminderSettings.value = KasReminderManager.getSettings(app)
             _backupUiState.value = _backupUiState.value.copy(
@@ -1791,18 +2138,7 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     fun getPaidPayers(transactions: List<TransactionEntity> = allTransactions.value): List<PaidPayerSummary> {
-        return transactions
-            .filter { it.isIncome && it.personName.isNotBlank() }
-            .groupBy { it.personName.trim().lowercase(idLocale) }
-            .values
-            .map { txs ->
-                PaidPayerSummary(
-                    name = txs.first().personName.trim(),
-                    totalPaid = txs.sumOf { it.amount },
-                    paymentCount = txs.size
-                )
-            }
-            .sortedBy { it.name.lowercase(idLocale) }
+        return com.example.data.KasDomainCalculator.computePaidPayers(transactions)
     }
 
     fun getHistoricalPayerNames(transactions: List<TransactionEntity> = allTransactions.value): List<String> {
@@ -1817,11 +2153,16 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
 
     fun generateReportText(): String {
         val sdf = SimpleDateFormat("dd MMMM yyyy, HH:mm", idLocale)
+        val cls = activeClass.value
+        val cs = classSettings.value
         return formatShareReportText(
             currentSummary = summary.value,
             transactions = allTransactions.value,
             analytics = analyticsData.value,
-            dateStr = sdf.format(Date())
+            dateStr = sdf.format(Date()),
+            classTitle = cls?.displayTitle ?: _reminderSettings.value.classNameLabel,
+            schoolName = cs?.namaSekolah.orEmpty(),
+            openingSaldo = cls?.saldoAwal ?: 0L
         )
     }
 
@@ -1829,12 +2170,21 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
         currentSummary: KasSummary,
         transactions: List<TransactionEntity>,
         analytics: ReportAnalyticsData,
-        dateStr: String
+        dateStr: String,
+        classTitle: String = "Kas Kelas",
+        schoolName: String = "",
+        openingSaldo: Long = 0L
     ): String {
         val builder = StringBuilder()
-        builder.append("📊 *LAPORAN KEUANGAN KAS KELAS*\n")
+        builder.append("📊 *LAPORAN KEUANGAN ${classTitle.uppercase(idLocale)}*\n")
+        if (schoolName.isNotBlank()) {
+            builder.append("🏫 $schoolName\n")
+        }
         builder.append("📅 Per Tanggal: $dateStr\n")
         builder.append("═══════════════════════\n")
+        if (openingSaldo != 0L) {
+            builder.append("🏦 *Saldo Awal:* ${formatRupiah(openingSaldo)}\n")
+        }
         builder.append("💰 *Saldo Kas Sekarang:* ${formatRupiah(currentSummary.balance)}\n")
         builder.append("📥 *Total Pemasukan:* ${formatRupiah(currentSummary.totalIncome)}\n")
         builder.append("📤 *Total Pengeluaran:* ${formatRupiah(currentSummary.totalExpense)}\n")

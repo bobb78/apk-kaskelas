@@ -466,7 +466,7 @@ fun RestorePreviewDialog(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Lampiran Foto Nota di File: ${preview.photosCount} foto",
+                            text = "Lampiran: ${preview.photosCount} foto nota • ${preview.classesCount.coerceAtLeast(1)} kelas • ${preview.signaturesCount} TTD",
                             fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

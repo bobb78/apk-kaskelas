@@ -32,6 +32,7 @@ import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import com.example.MainActivity
+import com.example.data.ActiveClassStore
 import com.example.data.KasDatabase
 import com.example.data.formatRupiah
 import com.example.data.formatRupiahCompact
@@ -52,7 +53,8 @@ data class KasWidgetSnapshot(
     val monthIncome: Long = 0L,
     val monthExpense: Long = 0L,
     val unpaidCount: Int = 0,
-    val monthLabel: String = ""
+    val monthLabel: String = "",
+    val classTitle: String = "Kas Kelas"
 )
 
 object KasWidgetDataLoader {
@@ -61,46 +63,58 @@ object KasWidgetDataLoader {
     suspend fun load(context: Context): KasWidgetSnapshot = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         val ym = YearMonthKey.fromMillis(now)
-        val cal = Calendar.getInstance()
-        val targetYear = ym.year
-        val targetMonth = ym.month
 
         val db = runCatching { KasDatabase.getDatabase(context) }.getOrNull()
-        val transactions = runCatching { db?.transactionDao()?.getAllTransactionsSync().orEmpty() }.getOrDefault(emptyList())
+        val activeKelasId = runCatching {
+            val kDao = db?.kelasDao()
+            if (kDao != null) ActiveClassStore.resolveValidActiveClassId(context, kDao)
+            else ActiveClassStore.getActiveClassIdSync(context)
+        }.getOrDefault(1L)
 
-        var totalIncome = 0L
-        var totalExpense = 0L
-        var monthIncome = 0L
-        var monthExpense = 0L
+        val activeClass = runCatching { db?.kelasDao()?.getClassById(activeKelasId) }.getOrNull()
+        val classSettings = runCatching { db?.classSettingsDao()?.getSettingsForClassSync(activeKelasId) }.getOrNull()
+        val transactions = runCatching {
+            db?.transactionDao()?.getAllTransactionsForClassSync(activeKelasId).orEmpty()
+        }.getOrDefault(emptyList())
 
-        for (tx in transactions) {
-            if (tx.isDeleted) continue
-            if (tx.isIncome) {
-                totalIncome += tx.amount
-            } else {
-                totalExpense += tx.amount
-            }
-            cal.timeInMillis = tx.dateMillis
-            if (cal.get(Calendar.YEAR) == targetYear && cal.get(Calendar.MONTH) == targetMonth) {
-                if (tx.isIncome) monthIncome += tx.amount else monthExpense += tx.amount
-            }
+        val saldoAwal = activeClass?.saldoAwal ?: 0L
+        val summaryAll = com.example.data.KasDomainCalculator.computeSummary(
+            transactions = transactions,
+            openingSaldo = saldoAwal,
+            kelasIdFilter = activeKelasId
+        )
+        val monthTotals = com.example.data.KasDomainCalculator.computeMonthTotals(
+            transactions = transactions,
+            ym = ym,
+            kelasIdFilter = activeKelasId
+        )
+
+        val dbMembers = runCatching { db?.memberDao()?.getMembersForClassSync(activeKelasId).orEmpty() }.getOrDefault(emptyList())
+        val roster = if (dbMembers.isNotEmpty()) {
+            dbMembers.filter { it.isActive }.map { it.studentName }
+        } else if (activeKelasId == 1L) {
+            KasReminderManager.getStudentRoster(context)
+        } else {
+            emptyList()
         }
 
-        val roster = KasReminderManager.getStudentRoster(context)
+        val globalSettings = KasReminderManager.getSettings(context)
+        val targetMonthly = classSettings?.monthlyTargetAmount ?: globalSettings.monthlyTargetAmount
+        val showWeek5 = classSettings?.showWeek5 ?: globalSettings.showWeek5
+
         val unpaidCount = if (roster.isEmpty()) {
             0
         } else {
-            val settings = KasReminderManager.getSettings(context)
-            val holidays = runCatching { db?.matrixConfigDao()?.getHolidaysSync().orEmpty() }.getOrDefault(emptyList())
-            val exemptions = runCatching { db?.matrixConfigDao()?.getExemptionsSync().orEmpty() }.getOrDefault(emptyList())
-            val overrides = runCatching { db?.matrixConfigDao()?.getOverridesSync().orEmpty() }.getOrDefault(emptyList())
+            val holidays = runCatching { db?.matrixConfigDao()?.getHolidaysForClassSync(activeKelasId).orEmpty() }.getOrDefault(emptyList())
+            val exemptions = runCatching { db?.matrixConfigDao()?.getExemptionsForClassSync(activeKelasId).orEmpty() }.getOrDefault(emptyList())
+            val overrides = runCatching { db?.matrixConfigDao()?.getOverridesForClassSync(activeKelasId).orEmpty() }.getOrDefault(emptyList())
             val summary = DuesMatrixCalculator.calculate(
                 roster = roster,
                 transactions = transactions,
-                monthlyTargetAmount = settings.monthlyTargetAmount,
+                monthlyTargetAmount = targetMonthly,
                 activeMonth = ym,
                 referenceCurrentMonth = ym,
-                showWeek5 = settings.showWeek5,
+                showWeek5 = showWeek5,
                 holidays = holidays,
                 exemptions = exemptions,
                 overrides = overrides
@@ -108,12 +122,15 @@ object KasWidgetDataLoader {
             summary.rows.count { !it.activeMonth.isExempted && it.activeMonth.remainingAmount > 0L }
         }
 
+        val classTitle = activeClass?.displayTitle ?: "Kas Kelas"
+
         KasWidgetSnapshot(
-            balance = totalIncome - totalExpense,
-            monthIncome = monthIncome,
-            monthExpense = monthExpense,
+            balance = summaryAll.balance,
+            monthIncome = monthTotals.totalIncome,
+            monthExpense = monthTotals.totalExpense,
             unpaidCount = unpaidCount,
-            monthLabel = ym.formatShort(idLocale)
+            monthLabel = ym.formatShort(idLocale),
+            classTitle = classTitle
         )
     }
 }
@@ -181,7 +198,7 @@ class KasBalanceWidget2x1 : GlanceAppWidget() {
                 ) {
                     Column(modifier = GlanceModifier.defaultWeight()) {
                         Text(
-                            text = "Saldo Kas",
+                            text = snapshot.classTitle,
                             style = TextStyle(
                                 color = GlanceTheme.colors.onSurfaceVariant,
                                 fontSize = 11.sp,
@@ -242,7 +259,7 @@ class KasBalanceWidget4x2 : GlanceAppWidget() {
                     ) {
                         Column(modifier = GlanceModifier.defaultWeight()) {
                             Text(
-                                text = "Buku Kas Kelas",
+                                text = snapshot.classTitle,
                                 style = TextStyle(
                                     color = GlanceTheme.colors.onSurfaceVariant,
                                     fontSize = 11.sp,

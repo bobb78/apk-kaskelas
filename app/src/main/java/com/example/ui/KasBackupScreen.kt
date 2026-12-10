@@ -89,7 +89,15 @@ import com.example.backup.DriveBackupSettings
 import com.example.backup.LocalBackupFileInfo
 import com.example.backup.OkHttpGoogleDriveApi
 import com.example.backup.RestoreMode
+import android.content.Intent
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.Share
+import com.example.data.KasDatabase
 import com.example.data.formatRupiah
+import com.example.diagnostics.DiagnosticsSnapshot
+import com.example.diagnostics.LocalDiagnosticsLogger
 import com.example.ui.components.BackupExportOptionsDialog
 import com.example.ui.components.RestorePasswordDialog
 import com.example.ui.components.RestorePreviewDialog
@@ -139,6 +147,7 @@ fun KasBackupScreen(
     val transactions by viewModel.allTransactions.collectAsStateWithLifecycle()
     val roster by viewModel.studentRoster.collectAsStateWithLifecycle()
     val goals by viewModel.allGoals.collectAsStateWithLifecycle()
+    val allClasses by viewModel.allClasses.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
         viewModel.refreshLocalBackupArchive()
@@ -344,6 +353,7 @@ fun KasBackupScreen(
         localTransactionCount = transactions.size,
         localRosterCount = roster.size,
         localGoalCount = goals.size,
+        localClassCount = allClasses.size,
         onConnectOrBackupClick = {
             if (!backupSettings.isConnected || uiState.needsReauth) {
                 launchWithDriveAuth(PendingDriveAction.CONNECT)
@@ -510,6 +520,7 @@ fun KasBackupContent(
     onDisconnect: () -> Unit,
     modifier: Modifier = Modifier,
     localGoalCount: Int = 0,
+    localClassCount: Int = 1,
     onExportLocalJsonClick: () -> Unit = {},
     onImportLocalJsonClick: () -> Unit = {},
     onExportLocalZipClick: () -> Unit = onExportLocalJsonClick,
@@ -534,6 +545,8 @@ fun KasBackupContent(
     var isCheckingUpdate by remember { mutableStateOf(false) }
     var showRepoNotConfiguredDialog by remember { mutableStateOf(false) }
     var availableUpdateInfo by remember { mutableStateOf<ReleaseUpdateInfo?>(null) }
+    var isLoadingDiagnostics by remember { mutableStateOf(false) }
+    var diagnosticsSnapshot by remember { mutableStateOf<DiagnosticsSnapshot?>(null) }
 
     val idLocale = remember { Locale.forLanguageTag("id-ID") }
     val dateFormatter = remember(idLocale) {
@@ -643,7 +656,7 @@ fun KasBackupContent(
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Text(
-                                text = "Data Lokal: $localTransactionCount transaksi • $localRosterCount anggota • $localGoalCount target dana",
+                                text = "Data Lokal: $localClassCount kelas • $localTransactionCount transaksi • $localRosterCount anggota • $localGoalCount target dana",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = heroTextColor
@@ -1537,6 +1550,45 @@ fun KasBackupContent(
                             fontWeight = FontWeight.Bold
                         )
                     }
+
+                    OutlinedButton(
+                        onClick = {
+                            if (isLoadingDiagnostics) return@OutlinedButton
+                            scope.launch {
+                                isLoadingDiagnostics = true
+                                val result = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        val db = KasDatabase.getDatabase(context)
+                                        LocalDiagnosticsLogger.collectDiagnosticsReport(context, db)
+                                    }
+                                }
+                                isLoadingDiagnostics = false
+                                result.onSuccess { snap ->
+                                    diagnosticsSnapshot = snap
+                                }.onFailure { err ->
+                                    LocalDiagnosticsLogger.logError(context, "Diagnostik", "Gagal mengumpulkan diagnostik lokal", err)
+                                    onShowMessage("Gagal mengumpulkan data diagnostik lokal.")
+                                }
+                            }
+                        },
+                        enabled = !isLoadingDiagnostics && !uiState.isBusy,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("open_diagnostics_button"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.BugReport,
+                            contentDescription = "Buka diagnostik lokal",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (isLoadingDiagnostics) "Memuat Diagnostik..." else "Diagnostik",
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         }
@@ -1689,6 +1741,124 @@ fun KasBackupContent(
             dismissButton = {
                 TextButton(onClick = { availableUpdateInfo = null }) {
                     Text("Nanti")
+                }
+            }
+        )
+    }
+
+    diagnosticsSnapshot?.let { snap ->
+        AlertDialog(
+            onDismissRequest = { diagnosticsSnapshot = null },
+            modifier = Modifier.testTag("diagnostics_dialog"),
+            title = {
+                Text(
+                    text = "Diagnostik Lokal",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 17.sp
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Versi: v${snap.appVersionName} (kode ${snap.appVersionCode})",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Skema Room: v${snap.roomSchemaVersion} • SQLite user_version: v${snap.sqliteUserVersion}",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "Jumlah Baris Tabel (${snap.tableCounts.size} tabel)",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        snap.tableCounts.forEach { tc ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = tc.tableName,
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = if (tc.rowCount >= 0L) "${tc.rowCount} baris" else "Tidak terbaca",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = "Catatan Error Terakhir (maks 50, PII teredaksi): ${snap.recentErrors.size}",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    if (snap.recentErrors.isEmpty()) {
+                        Text(
+                            text = "Tidak ada error tercatat.",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            snap.recentErrors.forEach { entry ->
+                                val timeStr = dateFormatter.format(Date(entry.timestampMillis))
+                                Text(
+                                    text = "[$timeStr] (${entry.source}) ${entry.redactedMessage}",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val shareText = snap.formatShareText()
+                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, "Diagnostik Kas Kelas v${snap.appVersionName}")
+                            putExtra(Intent.EXTRA_TEXT, shareText)
+                        }
+                        runCatching {
+                            context.startActivity(
+                                Intent.createChooser(sendIntent, "Bagikan Teks Diagnostik")
+                            )
+                        }.onFailure {
+                            onShowMessage("Tidak ada aplikasi yang dapat menerima teks diagnostik.")
+                        }
+                    },
+                    modifier = Modifier.testTag("share_diagnostics_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Share,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Bagikan Teks Diagnostik", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { diagnosticsSnapshot = null }) {
+                    Text("Tutup")
                 }
             }
         )

@@ -75,16 +75,18 @@ fun ReceiptPreviewDialog(
     classNameLabel: String,
     signatures: PdfSignatureData,
     onDismiss: () -> Unit,
-    onShowMessage: (String) -> Unit
+    onShowMessage: (String) -> Unit,
+    schoolName: String = "",
+    tahunAjaran: String = ""
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var previewBitmap by remember(transaction.id, transaction.receiptNumber, classNameLabel, signatures) {
+    var previewBitmap by remember(transaction.id, transaction.receiptNumber, classNameLabel, schoolName, tahunAjaran, signatures) {
         mutableStateOf<Bitmap?>(null)
     }
     var isBusy by remember { mutableStateOf(false) }
 
-    LaunchedEffect(transaction.id, transaction.receiptNumber, classNameLabel, signatures) {
+    LaunchedEffect(transaction.id, transaction.receiptNumber, classNameLabel, schoolName, tahunAjaran, signatures) {
         previewBitmap = withContext(Dispatchers.IO) {
             runCatching {
                 val bmp = Bitmap.createBitmap(
@@ -98,7 +100,7 @@ fun ReceiptPreviewDialog(
                     KasReceiptExporter.PNG_WIDTH_PX / KasReceiptExporter.A5_WIDTH_PT.toFloat(),
                     KasReceiptExporter.PNG_HEIGHT_PX / KasReceiptExporter.A5_HEIGHT_PT.toFloat()
                 )
-                KasReceiptExporter.drawReceiptScene(canvas, transaction, classNameLabel, signatures)
+                KasReceiptExporter.drawReceiptScene(canvas, transaction, classNameLabel, signatures, schoolName, tahunAjaran)
                 canvas.restore()
                 bmp
             }.getOrNull()
@@ -118,7 +120,7 @@ fun ReceiptPreviewDialog(
                 val ok = withContext(Dispatchers.IO) {
                     runCatching {
                         context.contentResolver.openOutputStream(uri)?.use { out ->
-                            KasReceiptExporter.writeReceiptPdfToStream(out, transaction, classNameLabel, signatures)
+                            KasReceiptExporter.writeReceiptPdfToStream(out, transaction, classNameLabel, signatures, schoolName, tahunAjaran)
                         } ?: error("Gagal membuka berkas")
                     }.isSuccess
                 }
@@ -140,7 +142,9 @@ fun ReceiptPreviewDialog(
                             context,
                             transaction,
                             classNameLabel,
-                            signatures
+                            signatures,
+                            schoolName,
+                            tahunAjaran
                         )
                         context.contentResolver.openOutputStream(uri)?.use { out ->
                             file.inputStream().use { inp -> inp.copyTo(out) }
@@ -262,7 +266,9 @@ fun ReceiptPreviewDialog(
                                             context,
                                             transaction,
                                             classNameLabel,
-                                            signatures
+                                            signatures,
+                                            schoolName,
+                                            tahunAjaran
                                         )
                                     }
                                 }
@@ -306,7 +312,9 @@ fun ReceiptPreviewDialog(
                                             context,
                                             transaction,
                                             classNameLabel,
-                                            signatures
+                                            signatures,
+                                            schoolName,
+                                            tahunAjaran
                                         )
                                     }
                                 }

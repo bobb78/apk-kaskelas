@@ -51,7 +51,10 @@ import com.example.ui.theme.BlueGradientStart
 @Composable
 fun RealtimeBalanceCard(
     summary: KasSummary,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    classTitle: String = "",
+    openingSaldo: Long = 0L,
+    isArchived: Boolean = false
 ) {
     val heroGradient = Brush.linearGradient(
         colors = listOf(
@@ -106,6 +109,7 @@ fun RealtimeBalanceCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
+                        modifier = Modifier.weight(1f).padding(end = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -133,17 +137,22 @@ fun RealtimeBalanceCard(
                                 color = Color.White.copy(alpha = 0.92f)
                             )
                             Text(
-                                text = "Total Saldo Kas Kelas",
+                                text = if (classTitle.isNotBlank()) "Saldo Kas • $classTitle" else "Total Saldo Kas Kelas",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.72f)
+                                color = Color.White.copy(alpha = 0.78f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
 
-                    // Live Real-time Indicator Pill
+                    // Live / Arsip Indicator Pill
                     Surface(
-                        color = Color.White.copy(alpha = 0.16f),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                        color = if (isArchived) Color(0xFFFDE68A).copy(alpha = 0.25f) else Color.White.copy(alpha = 0.16f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (isArchived) Color(0xFFFDE68A).copy(alpha = 0.6f) else Color.White.copy(alpha = 0.22f)
+                        ),
                         shape = RoundedCornerShape(14.dp)
                     ) {
                         Row(
@@ -153,12 +162,12 @@ fun RealtimeBalanceCard(
                             Icon(
                                 imageVector = Icons.Rounded.Bolt,
                                 contentDescription = null,
-                                tint = Color(0xFFBAE6FD),
+                                tint = if (isArchived) Color(0xFFFDE68A) else Color(0xFFBAE6FD),
                                 modifier = Modifier.size(14.dp)
                             )
                             Spacer(modifier = Modifier.width(3.dp))
                             Text(
-                                text = "LIVE",
+                                text = if (isArchived) "ARSIP" else "LIVE",
                                 color = Color.White,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
@@ -192,11 +201,31 @@ fun RealtimeBalanceCard(
 
                 Spacer(modifier = Modifier.height(4.dp))
 
-                Text(
-                    text = "${summary.totalCount} transaksi tercatat",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Color(0xFFDBEAFE).copy(alpha = 0.9f)
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${summary.totalCount} transaksi tercatat",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color(0xFFDBEAFE).copy(alpha = 0.9f)
+                    )
+                    if (openingSaldo != 0L) {
+                        Surface(
+                            color = Color.White.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.testTag("balance_card_opening_saldo")
+                        ) {
+                            Text(
+                                text = "Saldo Awal: ${formatRupiah(openingSaldo)}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = Color(0xFFE0F2FE),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                }
 
                 Spacer(modifier = Modifier.height(18.dp))
 

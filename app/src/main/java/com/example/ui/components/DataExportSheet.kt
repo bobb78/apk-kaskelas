@@ -63,7 +63,8 @@ fun DataExportDialog(
     matrixSummary: CrossMonthDuesSummary,
     initialKind: ExportDataKind = ExportDataKind.TRANSACTIONS,
     onDismiss: () -> Unit,
-    onShowMessage: (String) -> Unit
+    onShowMessage: (String) -> Unit,
+    classTitle: String = ""
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -272,7 +273,7 @@ fun DataExportDialog(
                                 }
                                 pendingSavePayload = selectedKind to bytes
                                 isExporting = false
-                                val fileName = KasDataExporter.defaultFileName(selectedKind, selectedFormat)
+                                val fileName = KasDataExporter.defaultFileName(selectedKind, selectedFormat, classTitle)
                                 runCatching {
                                     when (selectedFormat) {
                                         ExportFileFormat.CSV -> saveCsvLauncher.launch(fileName)
@@ -318,7 +319,8 @@ fun DataExportDialog(
                                             context = context,
                                             kind = selectedKind,
                                             format = selectedFormat,
-                                            bytes = bytes
+                                            bytes = bytes,
+                                            classTitle = classTitle
                                         )
                                     }.isSuccess
                                 }

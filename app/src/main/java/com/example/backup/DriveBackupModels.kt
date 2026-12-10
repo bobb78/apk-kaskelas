@@ -6,17 +6,21 @@ import com.example.data.AuditAction
 import com.example.data.AuditLogEntity
 import com.example.data.BookLockEntity
 import com.example.data.CashOpnameEntity
+import com.example.data.ClassSettingsEntity
 import com.example.data.GoalContributionEntity
 import com.example.data.GoalEntity
 import com.example.data.GoalPresetCategory
 import com.example.data.KasCategory
+import com.example.data.KelasEntity
 import com.example.data.MatrixExemptionEntity
 import com.example.data.MatrixHolidayEntity
 import com.example.data.MemberContactEntity
 import com.example.data.MemberDuesOverrideEntity
+import com.example.data.MemberEntity
 import com.example.data.ReceiptSequenceEntity
 import com.example.data.TransactionEntity
 import com.example.data.TransactionType
+import com.example.data.defaultAcademicYear
 import com.example.reminder.GuardianPhoneHelper
 import com.example.reminder.ReminderSettings
 import org.json.JSONArray
@@ -59,23 +63,31 @@ data class KasBackupPayload(
     val matrixExemptions: List<MatrixExemptionEntity> = emptyList(),
     val memberOverrides: List<MemberDuesOverrideEntity> = emptyList(),
     val receiptSequences: List<ReceiptSequenceEntity> = emptyList(),
-    val memberContacts: List<MemberContactEntity> = emptyList()
+    val memberContacts: List<MemberContactEntity> = emptyList(),
+    val classes: List<KelasEntity> = emptyList(),
+    val classSettings: List<ClassSettingsEntity> = emptyList(),
+    val members: List<MemberEntity> = emptyList(),
+    val bookLocks: List<BookLockEntity> = emptyList(),
+    val bundledSignaturePathsByKey: Map<String, String> = emptyMap()
 ) {
     val activeTransactions: List<TransactionEntity>
-        get() = transactions.filter { !it.isDeleted }
+        get() = com.example.data.KasDomainCalculator.filterTransactions(transactions)
+
+    val totalSaldoAwal: Long
+        get() = classes.sumOf { it.saldoAwal }
 
     val totalIncome: Long
-        get() = transactions.filter { !it.isDeleted && it.isIncome }.sumOf { it.amount }
+        get() = com.example.data.KasDomainCalculator.computeMultiClassSummary(transactions, classes).totalIncome
 
     val totalExpense: Long
-        get() = transactions.filter { !it.isDeleted && !it.isIncome }.sumOf { it.amount }
+        get() = com.example.data.KasDomainCalculator.computeMultiClassSummary(transactions, classes).totalExpense
 
     val balance: Long
-        get() = totalIncome - totalExpense
+        get() = com.example.data.KasDomainCalculator.computeMultiClassSummary(transactions, classes).balance
 
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 4
-        const val CURRENT_DB_SCHEMA_VERSION = 5
+        const val CURRENT_SCHEMA_VERSION = 5
+        const val CURRENT_DB_SCHEMA_VERSION = 7
     }
 }
 
@@ -83,8 +95,8 @@ data class KasBackupPayload(
 data class BackupManifest(
     val format: String = "KasKelasBackupZip",
     val formatVersion: Int = 1,
-    val appVersion: String = "2.4.0",
-    val appVersionCode: Int = 6,
+    val appVersion: String = "3.0.1",
+    val appVersionCode: Int = 8,
     val schemaVersion: Int = KasBackupPayload.CURRENT_SCHEMA_VERSION,
     val dbSchemaVersion: Int = KasBackupPayload.CURRENT_DB_SCHEMA_VERSION,
     val createdAtMillis: Long = System.currentTimeMillis(),
@@ -96,7 +108,10 @@ data class BackupManifest(
     val checksums: Map<String, String> = emptyMap(),
     val auditLogCount: Int = 0,
     val opnameCount: Int = 0,
-    val isBookLocked: Boolean = false
+    val isBookLocked: Boolean = false,
+    val classCount: Int = 0,
+    val memberCount: Int = 0,
+    val signatureCount: Int = 0
 )
 
 @Keep
@@ -141,7 +156,9 @@ data class RestorePreviewSummary(
     val dateRangeStartMillis: Long?,
     val dateRangeEndMillis: Long?,
     val mergePreview: ModePreviewCounts,
-    val replacePreview: ModePreviewCounts
+    val replacePreview: ModePreviewCounts,
+    val classesCount: Int = 0,
+    val signaturesCount: Int = 0
 )
 
 @Keep
@@ -224,6 +241,7 @@ data class BackupUiState(
 object BackupJsonCodec {
 
     fun encodePayload(payload: KasBackupPayload): String {
+        val classUuidById = payload.classes.associate { it.id to it.uuid }
         val root = JSONObject().apply {
             put("schemaVersion", payload.schemaVersion)
             put("dbSchemaVersion", payload.dbSchemaVersion)
@@ -232,6 +250,8 @@ object BackupJsonCodec {
             put("accountEmail", payload.accountEmail)
             put("deviceModel", payload.deviceModel)
             put("summary", JSONObject().apply {
+                put("classesCount", payload.classes.size)
+                put("membersCount", payload.members.size)
                 put("transactionCount", payload.activeTransactions.size)
                 put("trashedCount", payload.transactions.count { it.isDeleted })
                 put("rosterCount", payload.studentRoster.size)
@@ -239,17 +259,84 @@ object BackupJsonCodec {
                 put("goalContributionsCount", payload.goalContributions.size)
                 put("auditLogCount", payload.auditLogs.size)
                 put("opnameCount", payload.cashOpnames.size)
+                put("totalSaldoAwal", payload.totalSaldoAwal)
                 put("totalIncome", payload.totalIncome)
                 put("totalExpense", payload.totalExpense)
                 put("balance", payload.balance)
             })
             put("isDarkTheme", payload.isDarkTheme)
 
+            // v3.0.0 multi-class metadata
+            val classesArray = JSONArray()
+            payload.classes.forEach { k ->
+                classesArray.put(JSONObject().apply {
+                    put("id", k.id)
+                    put("uuid", k.uuid)
+                    put("nama", k.nama)
+                    put("tahunAjaran", k.tahunAjaran)
+                    put("saldoAwal", k.saldoAwal)
+                    if (k.archivedAt != null) {
+                        put("archivedAt", k.archivedAt)
+                    } else {
+                        put("archivedAt", JSONObject.NULL)
+                    }
+                    put("createdAtMillis", k.createdAtMillis)
+                    put("updatedAtMillis", k.updatedAtMillis)
+                })
+            }
+            put("classes", classesArray)
+
+            val settingsArray = JSONArray()
+            payload.classSettings.forEach { cs ->
+                val clsUuid = classUuidById[cs.kelasId].orEmpty()
+                settingsArray.put(JSONObject().apply {
+                    put("id", cs.id)
+                    put("uuid", cs.uuid)
+                    put("kelasId", cs.kelasId)
+                    if (clsUuid.isNotBlank()) put("classUuid", clsUuid)
+                    put("namaSekolah", cs.namaSekolah)
+                    put("monthlyTargetAmount", cs.monthlyTargetAmount)
+                    put("customNote", cs.customNote)
+                    put("showWeek5", cs.showWeek5)
+                    put("personalWaTemplate", cs.personalWaTemplate)
+                    put("treasurerNameLabel", cs.treasurerNameLabel)
+                    put("presidentNameLabel", cs.presidentNameLabel)
+                    put("treasurerSignaturePath", cs.treasurerSignaturePath)
+                    put("presidentSignaturePath", cs.presidentSignaturePath)
+                    payload.bundledSignaturePathsByKey["$clsUuid|treasurer"]?.let {
+                        put("treasurerSignatureZipPath", it)
+                    }
+                    payload.bundledSignaturePathsByKey["$clsUuid|president"]?.let {
+                        put("presidentSignatureZipPath", it)
+                    }
+                    put("updatedAtMillis", cs.updatedAtMillis)
+                })
+            }
+            put("classSettings", settingsArray)
+
+            val membersArray = JSONArray()
+            payload.members.forEach { m ->
+                membersArray.put(JSONObject().apply {
+                    put("id", m.id)
+                    put("uuid", m.uuid)
+                    put("kelasId", m.kelasId)
+                    classUuidById[m.kelasId]?.let { put("classUuid", it) }
+                    put("studentKey", m.studentKey)
+                    put("studentName", m.studentName)
+                    put("isActive", m.isActive)
+                    put("createdAtMillis", m.createdAtMillis)
+                    put("updatedAtMillis", m.updatedAtMillis)
+                })
+            }
+            put("members", membersArray)
+
             val txArray = JSONArray()
             payload.transactions.forEach { tx ->
                 txArray.put(JSONObject().apply {
                     put("id", tx.id)
                     put("uuid", tx.uuid)
+                    put("kelasId", tx.kelasId)
+                    classUuidById[tx.kelasId]?.let { put("classUuid", it) }
                     put("type", tx.type)
                     put("title", tx.title)
                     put("amount", tx.amount)
@@ -302,6 +389,8 @@ object BackupJsonCodec {
                 goalsArray.put(JSONObject().apply {
                     put("id", goal.id)
                     put("uuid", goal.uuid)
+                    put("kelasId", goal.kelasId)
+                    classUuidById[goal.kelasId]?.let { put("classUuid", it) }
                     put("title", goal.title)
                     put("targetAmount", goal.targetAmount)
                     put("currentAmount", goal.currentAmount)
@@ -324,6 +413,8 @@ object BackupJsonCodec {
                 contribArray.put(JSONObject().apply {
                     put("id", contrib.id)
                     put("uuid", contrib.uuid)
+                    put("kelasId", contrib.kelasId)
+                    classUuidById[contrib.kelasId]?.let { put("classUuid", it) }
                     put("goalId", contrib.goalId)
                     val parentUuid = goalUuidById[contrib.goalId]
                     if (!parentUuid.isNullOrBlank()) {
@@ -338,11 +429,12 @@ object BackupJsonCodec {
             }
             put("goalContributions", contribArray)
 
-            // v2.3.0 audit logs, opnames, book lock, matrix configs
             val auditArray = JSONArray()
             payload.auditLogs.forEach { log ->
                 auditArray.put(JSONObject().apply {
                     put("uuid", log.uuid)
+                    put("kelasId", log.kelasId)
+                    classUuidById[log.kelasId]?.let { put("classUuid", it) }
                     put("timestampMillis", log.timestampMillis)
                     put("entityType", log.entityType)
                     put("entityUuid", log.entityUuid)
@@ -359,6 +451,8 @@ object BackupJsonCodec {
             payload.cashOpnames.forEach { op ->
                 opnameArray.put(JSONObject().apply {
                     put("uuid", op.uuid)
+                    put("kelasId", op.kelasId)
+                    classUuidById[op.kelasId]?.let { put("classUuid", it) }
                     put("opnameDateMillis", op.opnameDateMillis)
                     put("createdAtMillis", op.createdAtMillis)
                     put("countedAmount", op.countedAmount)
@@ -377,6 +471,7 @@ object BackupJsonCodec {
             payload.bookLock?.let { lock ->
                 put("bookLock", JSONObject().apply {
                     put("id", lock.id)
+                    put("kelasId", lock.kelasId)
                     if (lock.lockDateMillis != null) {
                         put("lockDateMillis", lock.lockDateMillis)
                     } else {
@@ -392,10 +487,34 @@ object BackupJsonCodec {
                 })
             }
 
+            val locksArray = JSONArray()
+            payload.bookLocks.forEach { lock ->
+                locksArray.put(JSONObject().apply {
+                    put("id", lock.id)
+                    put("kelasId", lock.kelasId)
+                    classUuidById[lock.kelasId]?.let { put("classUuid", it) }
+                    if (lock.lockDateMillis != null) {
+                        put("lockDateMillis", lock.lockDateMillis)
+                    } else {
+                        put("lockDateMillis", JSONObject.NULL)
+                    }
+                    if (lock.lockedAtMillis != null) {
+                        put("lockedAtMillis", lock.lockedAtMillis)
+                    } else {
+                        put("lockedAtMillis", JSONObject.NULL)
+                    }
+                    put("lastReason", lock.lastReason)
+                    put("updatedAtMillis", lock.updatedAtMillis)
+                })
+            }
+            put("bookLocks", locksArray)
+
             val holidayArray = JSONArray()
             payload.matrixHolidays.forEach { h ->
                 holidayArray.put(JSONObject().apply {
                     put("uuid", h.uuid)
+                    put("kelasId", h.kelasId)
+                    classUuidById[h.kelasId]?.let { put("classUuid", it) }
                     put("yearMonth", h.yearMonth)
                     put("weekNumber", h.weekNumber)
                     put("createdAtMillis", h.createdAtMillis)
@@ -407,6 +526,8 @@ object BackupJsonCodec {
             payload.matrixExemptions.forEach { ex ->
                 exemptionArray.put(JSONObject().apply {
                     put("uuid", ex.uuid)
+                    put("kelasId", ex.kelasId)
+                    classUuidById[ex.kelasId]?.let { put("classUuid", it) }
                     put("studentKey", ex.studentKey)
                     put("studentName", ex.studentName)
                     put("yearMonth", ex.yearMonth)
@@ -420,6 +541,8 @@ object BackupJsonCodec {
             payload.memberOverrides.forEach { ov ->
                 overrideArray.put(JSONObject().apply {
                     put("uuid", ov.uuid)
+                    put("kelasId", ov.kelasId)
+                    classUuidById[ov.kelasId]?.let { put("classUuid", it) }
                     put("studentKey", ov.studentKey)
                     put("studentName", ov.studentName)
                     put("customMonthlyAmount", ov.customMonthlyAmount)
@@ -428,10 +551,11 @@ object BackupJsonCodec {
             }
             put("memberOverrides", overrideArray)
 
-            // v2.4.0 receipt sequences and guardian WA contacts
             val seqArray = JSONArray()
             payload.receiptSequences.forEach { seq ->
                 seqArray.put(JSONObject().apply {
+                    put("kelasId", seq.kelasId)
+                    classUuidById[seq.kelasId]?.let { put("classUuid", it) }
                     put("year", seq.year)
                     put("lastNumber", seq.lastNumber)
                 })
@@ -442,6 +566,8 @@ object BackupJsonCodec {
             payload.memberContacts.forEach { c ->
                 contactArray.put(JSONObject().apply {
                     put("uuid", c.uuid)
+                    put("kelasId", c.kelasId)
+                    classUuidById[c.kelasId]?.let { put("classUuid", it) }
                     put("studentKey", c.studentKey)
                     put("studentName", c.studentName)
                     put("guardianWaNumber", c.guardianWaNumber)
@@ -455,7 +581,7 @@ object BackupJsonCodec {
     }
 
     /**
-     * Decodes v1 (v2.0/v2.1 .json), v2 (v2.2.0 .zip), and v3 (v2.3.0 with audit/trash/opname/lock/matrix),
+     * Decodes v1..v4 (v2.0..v2.4.0) and v5 (v3.0.0 multi-class),
      * safely tolerating missing or future fields.
      */
     fun decodePayload(jsonString: String): KasBackupPayload {
@@ -470,6 +596,96 @@ object BackupJsonCodec {
         val accountEmail = root.optString("accountEmail", "")
         val deviceModel = root.optString("deviceModel", "")
         val isDarkTheme = root.optBoolean("isDarkTheme", false)
+
+        val classesList = mutableListOf<KelasEntity>()
+        val classesArray = root.optJSONArray("classes") ?: JSONArray()
+        for (i in 0 until classesArray.length()) {
+            val obj = classesArray.optJSONObject(i) ?: continue
+            val id = obj.optLong("id", (i + 1).toLong()).coerceAtLeast(1L)
+            val uuid = obj.optString("uuid", "").trim().ifBlank { "default-kelas-uuid-$id" }
+            val nama = obj.optString("nama", "Kas Kelas").trim().ifBlank { "Kas Kelas" }
+            val tahunAjaran = obj.optString("tahunAjaran", defaultAcademicYear(exportedAtMillis))
+                .trim()
+                .ifBlank { defaultAcademicYear(exportedAtMillis) }
+            val archivedAt = if (obj.has("archivedAt") && !obj.isNull("archivedAt")) {
+                obj.optLong("archivedAt", 0L).takeIf { it > 0L }
+            } else {
+                null
+            }
+            classesList.add(
+                KelasEntity(
+                    id = id,
+                    uuid = uuid,
+                    nama = nama,
+                    tahunAjaran = tahunAjaran,
+                    saldoAwal = obj.optLong("saldoAwal", 0L),
+                    archivedAt = archivedAt,
+                    createdAtMillis = obj.optLong("createdAtMillis", exportedAtMillis),
+                    updatedAtMillis = obj.optLong("updatedAtMillis", exportedAtMillis)
+                )
+            )
+        }
+        val classUuidById = classesList.associate { it.id to it.uuid }
+
+        val bundledSignatures = mutableMapOf<String, String>()
+        val classSettingsList = mutableListOf<ClassSettingsEntity>()
+        val settingsArray = root.optJSONArray("classSettings") ?: JSONArray()
+        for (i in 0 until settingsArray.length()) {
+            val obj = settingsArray.optJSONObject(i) ?: continue
+            val kelasId = obj.optLong("kelasId", 1L).coerceAtLeast(1L)
+            val clsUuid = obj.optString("classUuid", classUuidById[kelasId].orEmpty()).trim()
+                .ifBlank { "default-kelas-uuid-$kelasId" }
+            val tZip = obj.optString("treasurerSignatureZipPath", "").trim()
+            if (tZip.isNotBlank()) bundledSignatures["$clsUuid|treasurer"] = tZip
+            val pZip = obj.optString("presidentSignatureZipPath", "").trim()
+            if (pZip.isNotBlank()) bundledSignatures["$clsUuid|president"] = pZip
+            classSettingsList.add(
+                ClassSettingsEntity(
+                    id = obj.optLong("id", 0L).coerceAtLeast(0L),
+                    uuid = obj.optString("uuid", "").trim().ifBlank { UUID.randomUUID().toString() },
+                    kelasId = kelasId,
+                    namaSekolah = obj.optString("namaSekolah", "").trim(),
+                    monthlyTargetAmount = obj.optLong("monthlyTargetAmount", 10_000L).coerceAtLeast(1_000L),
+                    customNote = obj.optString("customNote", "")
+                        .takeIf { it.isNotBlank() }
+                        ?: "Mohon segera melunasi iuran kas kelas bulan ini.",
+                    showWeek5 = obj.optBoolean("showWeek5", false),
+                    personalWaTemplate = obj.optString("personalWaTemplate", "")
+                        .takeIf { it.isNotBlank() }
+                        ?: GuardianPhoneHelper.DEFAULT_PERSONAL_WA_TEMPLATE,
+                    treasurerNameLabel = obj.optString("treasurerNameLabel", "")
+                        .takeIf { it.isNotBlank() }
+                        ?: "Bendahara Kelas",
+                    presidentNameLabel = obj.optString("presidentNameLabel", "")
+                        .takeIf { it.isNotBlank() }
+                        ?: "Ketua Kelas",
+                    treasurerSignaturePath = obj.optString("treasurerSignaturePath", "").trim(),
+                    presidentSignaturePath = obj.optString("presidentSignaturePath", "").trim(),
+                    updatedAtMillis = obj.optLong("updatedAtMillis", exportedAtMillis)
+                )
+            )
+        }
+
+        val membersList = mutableListOf<MemberEntity>()
+        val membersArray = root.optJSONArray("members") ?: JSONArray()
+        for (i in 0 until membersArray.length()) {
+            val obj = membersArray.optJSONObject(i) ?: continue
+            val sName = obj.optString("studentName", "").trim()
+            val sKey = obj.optString("studentKey", sName.lowercase()).trim().lowercase()
+            if (sKey.isBlank() || sName.isBlank()) continue
+            membersList.add(
+                MemberEntity(
+                    id = obj.optLong("id", 0L).coerceAtLeast(0L),
+                    uuid = obj.optString("uuid", "").trim().ifBlank { UUID.randomUUID().toString() },
+                    kelasId = obj.optLong("kelasId", 1L).coerceAtLeast(1L),
+                    studentKey = sKey,
+                    studentName = sName,
+                    isActive = obj.optBoolean("isActive", true),
+                    createdAtMillis = obj.optLong("createdAtMillis", exportedAtMillis),
+                    updatedAtMillis = obj.optLong("updatedAtMillis", exportedAtMillis)
+                )
+            )
+        }
 
         val txList = mutableListOf<TransactionEntity>()
         val bundledPhotos = mutableMapOf<String, String>()
@@ -510,7 +726,8 @@ object BackupJsonCodec {
                     receiptUri = obj.optString("receiptUri", ""),
                     uuid = uuid,
                     deletedAt = deletedAt,
-                    receiptNumber = obj.optString("receiptNumber", "").trim()
+                    receiptNumber = obj.optString("receiptNumber", "").trim(),
+                    kelasId = obj.optLong("kelasId", 1L).coerceAtLeast(1L)
                 )
             )
         }
@@ -589,12 +806,14 @@ object BackupJsonCodec {
                     createdAtMillis = obj.optLong("createdAtMillis", exportedAtMillis),
                     notes = obj.optString("notes", ""),
                     isCompleted = obj.optBoolean("isCompleted", currentAmount >= targetAmount),
-                    uuid = obj.optString("uuid", "").trim()
+                    uuid = obj.optString("uuid", "").trim(),
+                    kelasId = obj.optLong("kelasId", 1L).coerceAtLeast(1L)
                 )
             )
         }
 
         val goalIdByUuid = goalsList.filter { it.uuid.isNotBlank() }.associate { it.uuid to it.id }
+        val goalKelasById = goalsList.associate { it.id to it.kelasId }
         val contributionsList = mutableListOf<GoalContributionEntity>()
         val contribArray = root.optJSONArray("goalContributions") ?: JSONArray()
         for (i in 0 until contribArray.length()) {
@@ -606,6 +825,7 @@ object BackupJsonCodec {
             }
             val amount = obj.optLong("amount", 0L)
             if (goalId <= 0L || amount <= 0L) continue
+            val fallbackKelasId = goalKelasById[goalId] ?: 1L
             contributionsList.add(
                 GoalContributionEntity(
                     id = obj.optLong("id", 0L).coerceAtLeast(0L),
@@ -615,7 +835,8 @@ object BackupJsonCodec {
                     isWithdrawal = obj.optBoolean("isWithdrawal", false),
                     dateMillis = obj.optLong("dateMillis", exportedAtMillis),
                     notes = obj.optString("notes", ""),
-                    uuid = obj.optString("uuid", "").trim()
+                    uuid = obj.optString("uuid", "").trim(),
+                    kelasId = obj.optLong("kelasId", fallbackKelasId).coerceAtLeast(1L)
                 )
             )
         }
@@ -635,7 +856,8 @@ object BackupJsonCodec {
                     summary = obj.optString("summary", ""),
                     beforeJson = obj.optString("beforeJson", ""),
                     afterJson = obj.optString("afterJson", ""),
-                    reason = obj.optString("reason", "")
+                    reason = obj.optString("reason", ""),
+                    kelasId = obj.optLong("kelasId", 1L).coerceAtLeast(1L)
                 )
             )
         }
@@ -658,32 +880,46 @@ object BackupJsonCodec {
                     cashBalanceAtTime = obj.optLong("cashBalanceAtTime", 0L),
                     denominationJson = obj.optString("denominationJson", ""),
                     isManualTotal = obj.optBoolean("isManualTotal", false),
-                    notes = obj.optString("notes", "")
+                    notes = obj.optString("notes", ""),
+                    kelasId = obj.optLong("kelasId", 1L).coerceAtLeast(1L)
                 )
             )
         }
 
-        val bookLockObj = root.optJSONObject("bookLock")
-        val bookLock = if (bookLockObj != null) {
-            val lockDate = if (bookLockObj.has("lockDateMillis") && !bookLockObj.isNull("lockDateMillis")) {
-                bookLockObj.optLong("lockDateMillis", 0L).takeIf { it > 0L }
+        fun parseBookLockObj(lockObj: JSONObject): BookLockEntity {
+            val lockDate = if (lockObj.has("lockDateMillis") && !lockObj.isNull("lockDateMillis")) {
+                lockObj.optLong("lockDateMillis", 0L).takeIf { it > 0L }
             } else {
                 null
             }
-            val lockedAt = if (bookLockObj.has("lockedAtMillis") && !bookLockObj.isNull("lockedAtMillis")) {
-                bookLockObj.optLong("lockedAtMillis", 0L).takeIf { it > 0L }
+            val lockedAt = if (lockObj.has("lockedAtMillis") && !lockObj.isNull("lockedAtMillis")) {
+                lockObj.optLong("lockedAtMillis", 0L).takeIf { it > 0L }
             } else {
                 null
             }
-            BookLockEntity(
-                id = 1,
+            return BookLockEntity(
+                id = 0L,
                 lockDateMillis = lockDate,
                 lockedAtMillis = lockedAt,
-                lastReason = bookLockObj.optString("lastReason", ""),
-                updatedAtMillis = bookLockObj.optLong("updatedAtMillis", exportedAtMillis)
+                lastReason = lockObj.optString("lastReason", ""),
+                updatedAtMillis = lockObj.optLong("updatedAtMillis", exportedAtMillis),
+                kelasId = lockObj.optLong("kelasId", 1L).coerceAtLeast(1L)
             )
-        } else {
-            null
+        }
+
+        val bookLockObj = root.optJSONObject("bookLock")
+        val bookLock = if (bookLockObj != null) parseBookLockObj(bookLockObj) else null
+
+        val bookLocksList = mutableListOf<BookLockEntity>()
+        val locksArray = root.optJSONArray("bookLocks")
+        if (locksArray != null) {
+            for (i in 0 until locksArray.length()) {
+                val obj = locksArray.optJSONObject(i) ?: continue
+                bookLocksList.add(parseBookLockObj(obj))
+            }
+        }
+        if (bookLocksList.isEmpty() && bookLock != null) {
+            bookLocksList.add(bookLock)
         }
 
         val holidayList = mutableListOf<MatrixHolidayEntity>()
@@ -698,7 +934,8 @@ object BackupJsonCodec {
                     uuid = obj.optString("uuid", "").trim().ifBlank { UUID.randomUUID().toString() },
                     yearMonth = ym,
                     weekNumber = wk,
-                    createdAtMillis = obj.optLong("createdAtMillis", exportedAtMillis)
+                    createdAtMillis = obj.optLong("createdAtMillis", exportedAtMillis),
+                    kelasId = obj.optLong("kelasId", 1L).coerceAtLeast(1L)
                 )
             )
         }
@@ -717,7 +954,8 @@ object BackupJsonCodec {
                     studentName = obj.optString("studentName", sKey),
                     yearMonth = ym,
                     reason = obj.optString("reason", ""),
-                    createdAtMillis = obj.optLong("createdAtMillis", exportedAtMillis)
+                    createdAtMillis = obj.optLong("createdAtMillis", exportedAtMillis),
+                    kelasId = obj.optLong("kelasId", 1L).coerceAtLeast(1L)
                 )
             )
         }
@@ -735,7 +973,8 @@ object BackupJsonCodec {
                     studentKey = sKey,
                     studentName = obj.optString("studentName", sKey),
                     customMonthlyAmount = amt,
-                    updatedAtMillis = obj.optLong("updatedAtMillis", exportedAtMillis)
+                    updatedAtMillis = obj.optLong("updatedAtMillis", exportedAtMillis),
+                    kelasId = obj.optLong("kelasId", 1L).coerceAtLeast(1L)
                 )
             )
         }
@@ -747,7 +986,13 @@ object BackupJsonCodec {
             val y = obj.optInt("year", 0)
             val last = obj.optInt("lastNumber", 0)
             if (y in 2000..2100 && last >= 0) {
-                seqList.add(ReceiptSequenceEntity(year = y, lastNumber = last))
+                seqList.add(
+                    ReceiptSequenceEntity(
+                        year = y,
+                        lastNumber = last,
+                        kelasId = obj.optLong("kelasId", 1L).coerceAtLeast(1L)
+                    )
+                )
             }
         }
 
@@ -766,9 +1011,16 @@ object BackupJsonCodec {
                     guardianWaNumber = GuardianPhoneHelper.normalizeWaNumber(obj.optString("guardianWaNumber", "")) ?: "",
                     lastBilledDayKey = obj.optString("lastBilledDayKey", "").trim(),
                     updatedAtMillis = obj.optLong("updatedAtMillis", exportedAtMillis),
-                    uuid = obj.optString("uuid", "").trim().ifBlank { UUID.randomUUID().toString() }
+                    uuid = obj.optString("uuid", "").trim().ifBlank { UUID.randomUUID().toString() },
+                    kelasId = obj.optLong("kelasId", 1L).coerceAtLeast(1L)
                 )
             )
+        }
+
+        val effectiveRoster = if (roster.isNotEmpty()) {
+            roster.distinctBy { it.lowercase() }
+        } else {
+            membersList.filter { it.isActive }.map { it.studentName }.distinctBy { it.lowercase() }
         }
 
         return KasBackupPayload(
@@ -777,7 +1029,7 @@ object BackupJsonCodec {
             accountEmail = accountEmail,
             deviceModel = deviceModel,
             transactions = txList,
-            studentRoster = roster.distinctBy { it.lowercase() },
+            studentRoster = effectiveRoster,
             reminderSettings = reminderSettings,
             isDarkTheme = isDarkTheme,
             goals = goalsList,
@@ -791,7 +1043,12 @@ object BackupJsonCodec {
             matrixExemptions = exemptionList,
             memberOverrides = overrideList,
             receiptSequences = seqList,
-            memberContacts = contactList
+            memberContacts = contactList,
+            classes = classesList,
+            classSettings = classSettingsList,
+            members = membersList,
+            bookLocks = bookLocksList,
+            bundledSignaturePathsByKey = bundledSignatures
         )
     }
 
@@ -801,9 +1058,11 @@ object BackupJsonCodec {
         return legacyTransactionHash(tx)
     }
 
-    fun legacyTransactionHash(tx: TransactionEntity): String {
+    fun legacyTransactionHash(tx: TransactionEntity, targetKelasId: Long = tx.kelasId): String {
         val normalizedCat = KasCategory.fromString(tx.category).name
         val normalizedInput = buildString {
+            append(targetKelasId)
+            append('|')
             append(tx.dateMillis)
             append('|')
             append(tx.amount)
@@ -822,7 +1081,7 @@ object BackupJsonCodec {
     fun goalDedupeKey(goal: GoalEntity): String {
         val cleanUuid = goal.uuid.trim()
         if (cleanUuid.isNotBlank()) return "uuid:$cleanUuid"
-        return "legacy:${goal.title.trim().lowercase()}|${goal.targetAmount}|${goal.createdAtMillis / 1000L}|${goal.categoryLabel.trim().lowercase()}"
+        return "legacy:${goal.kelasId}|${goal.title.trim().lowercase()}|${goal.targetAmount}|${goal.createdAtMillis / 1000L}|${goal.categoryLabel.trim().lowercase()}"
     }
 
     fun goalContributionDedupeKey(mappedGoalId: Long, c: GoalContributionEntity): String {
@@ -831,11 +1090,14 @@ object BackupJsonCodec {
         return "legacy:$mappedGoalId|${c.contributorName.trim().lowercase()}|${c.amount}|${c.isWithdrawal}|${c.dateMillis / 1000L}"
     }
 
-    fun holidayDedupeKey(h: MatrixHolidayEntity): String = "${h.yearMonth.trim()}|${h.weekNumber}"
+    fun holidayDedupeKey(h: MatrixHolidayEntity, targetKelasId: Long = h.kelasId): String =
+        "$targetKelasId|${h.yearMonth.trim()}|${h.weekNumber}"
 
-    fun exemptionDedupeKey(e: MatrixExemptionEntity): String = "${e.studentKey.trim().lowercase()}|${e.yearMonth.trim()}"
+    fun exemptionDedupeKey(e: MatrixExemptionEntity, targetKelasId: Long = e.kelasId): String =
+        "$targetKelasId|${e.studentKey.trim().lowercase()}|${e.yearMonth.trim()}"
 
-    fun overrideDedupeKey(o: MemberDuesOverrideEntity): String = o.studentKey.trim().lowercase()
+    fun overrideDedupeKey(o: MemberDuesOverrideEntity, targetKelasId: Long = o.kelasId): String =
+        "$targetKelasId|${o.studentKey.trim().lowercase()}"
 
     fun sha256Hex(bytes: ByteArray): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(bytes)

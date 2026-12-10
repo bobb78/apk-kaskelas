@@ -2,6 +2,7 @@ package com.example.data
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import com.example.diagnostics.LocalDiagnosticsLogger
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.io.File
@@ -109,6 +110,7 @@ object DatabaseSafetyManager {
             _initState.value = ready
             ready
         } catch (t: Throwable) {
+            LocalDiagnosticsLogger.logError(context, "DatabaseSafety", "Gagal membuka/migrasi database Room", t)
             KasDatabase.resetInstance()
             val dbFile = context.getDatabasePath(dbName)
             val diskVer = readDiskUserVersion(dbFile)
@@ -128,6 +130,7 @@ object DatabaseSafetyManager {
         error: Throwable,
         dbName: String = KasDatabase.DATABASE_NAME
     ) {
+        LocalDiagnosticsLogger.logError(context, "DatabaseSafety", "Migrasi eksternal gagal", error)
         KasDatabase.resetInstance()
         val diskVer = readDiskUserVersion(context.getDatabasePath(dbName))
         _initState.value = DatabaseInitState.MigrationFailed(
@@ -180,6 +183,8 @@ object DatabaseSafetyManager {
             db.openHelper.writableDatabase
             _initState.value = DatabaseInitState.Ready
             true
+        }.onFailure { err ->
+            LocalDiagnosticsLogger.logError(context, "DatabaseSafety", "Gagal mereset database rusak", err)
         }.getOrDefault(false)
     }
 

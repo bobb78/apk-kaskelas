@@ -4,10 +4,12 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.io.File
 import java.io.IOException
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
@@ -51,6 +53,24 @@ interface GoogleDriveApi {
             accessToken = accessToken,
             jsonContent = jsonContent,
             existingFileId = null,
+            transactionCount = transactionCount,
+            rosterCount = rosterCount,
+            balance = balance
+        )
+    }
+
+    suspend fun uploadBackupZipFile(
+        accessToken: String,
+        zipFile: File,
+        fileName: String,
+        transactionCount: Int,
+        rosterCount: Int,
+        balance: Long
+    ): DriveBackupMetadata {
+        return uploadBackupZip(
+            accessToken = accessToken,
+            zipBytes = zipFile.readBytes(),
+            fileName = fileName,
             transactionCount = transactionCount,
             rosterCount = rosterCount,
             balance = balance
@@ -130,12 +150,48 @@ class OkHttpGoogleDriveApi(
         rosterCount: Int,
         balance: Long
     ): DriveBackupMetadata {
+        return uploadBackupZipBody(
+            accessToken = accessToken,
+            zipRequestBody = zipBytes.toRequestBody(ZIP_MIME_TYPE.toMediaType()),
+            fileName = fileName,
+            transactionCount = transactionCount,
+            rosterCount = rosterCount,
+            balance = balance
+        )
+    }
+
+    override suspend fun uploadBackupZipFile(
+        accessToken: String,
+        zipFile: File,
+        fileName: String,
+        transactionCount: Int,
+        rosterCount: Int,
+        balance: Long
+    ): DriveBackupMetadata {
+        return uploadBackupZipBody(
+            accessToken = accessToken,
+            zipRequestBody = zipFile.asRequestBody(ZIP_MIME_TYPE.toMediaType()),
+            fileName = fileName,
+            transactionCount = transactionCount,
+            rosterCount = rosterCount,
+            balance = balance
+        )
+    }
+
+    private suspend fun uploadBackupZipBody(
+        accessToken: String,
+        zipRequestBody: okhttp3.RequestBody,
+        fileName: String,
+        transactionCount: Int,
+        rosterCount: Int,
+        balance: Long
+    ): DriveBackupMetadata {
         val folderId = findOrCreateBackupFolder(accessToken)
 
         val metadataJson = JSONObject().apply {
             put("name", fileName)
             put("mimeType", ZIP_MIME_TYPE)
-            put("description", "Backup otomatis Kas Kelas v2.2.0 (.zip + foto nota)")
+            put("description", "Backup otomatis Kas Kelas v${com.example.BuildConfig.VERSION_NAME} (.zip + multi-kelas + foto + TTD)")
             if (!folderId.isNullOrBlank()) {
                 put("parents", JSONArray().put(folderId))
             }
@@ -150,7 +206,7 @@ class OkHttpGoogleDriveApi(
         val multipartBody = MultipartBody.Builder()
             .setType("multipart/related".toMediaType())
             .addPart(metadataJson.toRequestBody("application/json; charset=UTF-8".toMediaType()))
-            .addPart(zipBytes.toRequestBody(ZIP_MIME_TYPE.toMediaType()))
+            .addPart(zipRequestBody)
             .build()
 
         val fields = URLEncoder.encode("id,name,modifiedTime,size,appProperties", "UTF-8")

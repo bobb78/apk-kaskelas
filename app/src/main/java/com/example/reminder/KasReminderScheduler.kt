@@ -167,46 +167,111 @@ class KasReminderWorker(
 
         runCatching {
             val now = System.currentTimeMillis()
-            val roster = KasReminderManager.getStudentRoster(applicationContext)
-            if (roster.isNotEmpty()) {
-                val db = KasDatabase.getDatabase(applicationContext)
-                val transactions = db.transactionDao().getAllTransactionsSync()
-                val holidays = db.matrixConfigDao().getHolidaysSync()
-                val exemptions = db.matrixConfigDao().getExemptionsSync()
-                val overrides = db.matrixConfigDao().getOverridesSync()
+            val db = KasDatabase.getDatabase(applicationContext)
+            val activeClasses = db.kelasDao().getActiveClassesSync()
+            val activeYm = YearMonthKey.fromMillis(now)
 
-                val activeYm = YearMonthKey.fromMillis(now)
-                val maxWeeks = if (settings.showWeek5) 5 else 4
-                val cal = Calendar.getInstance().apply { timeInMillis = now }
-                val activeWeek = ((cal.get(Calendar.DAY_OF_MONTH) - 1) / 7 + 1).coerceIn(1, maxWeeks)
+            var totalUnpaidCount = 0
+            var totalArrearsAmount = 0L
+            var defaultActiveWeek = ((Calendar.getInstance().apply { timeInMillis = now }
+                .get(Calendar.DAY_OF_MONTH) - 1) / 7 + 1).coerceIn(1, 4)
+            val perClassParts = mutableListOf<String>()
 
-                val summary = DuesMatrixCalculator.calculate(
-                    roster = roster,
-                    transactions = transactions,
-                    monthlyTargetAmount = settings.monthlyTargetAmount,
-                    activeMonth = activeYm,
-                    showWeek5 = settings.showWeek5,
-                    holidays = holidays,
-                    exemptions = exemptions,
-                    overrides = overrides,
-                    referenceCurrentMonth = activeYm
-                )
+            if (activeClasses.isNotEmpty()) {
+                for (kelas in activeClasses) {
+                    val clsSettings = db.classSettingsDao().getSettingsForClassSync(kelas.id)
+                    val dbMembers = db.memberDao().getMembersForClassSync(kelas.id)
+                    val activeRoster = if (dbMembers.isNotEmpty()) {
+                        dbMembers.filter { it.isActive }.map { it.studentName }
+                    } else if (kelas.id == 1L) {
+                        KasReminderManager.getStudentRoster(applicationContext)
+                    } else {
+                        emptyList()
+                    }
+                    if (activeRoster.isEmpty()) continue
 
-                val weekUnpaidCount = summary.rows.count { row ->
-                    val status = row.activeMonth.weekStatuses.getOrNull(activeWeek - 1)
-                    status == WeekCellStatus.UNPAID || status == WeekCellStatus.PARTIAL
-                }.let { count ->
-                    if (count > 0) count else summary.arrearsMembersCount
-                }
+                    val showW5 = clsSettings?.showWeek5 ?: settings.showWeek5
+                    val monthlyTarget = clsSettings?.monthlyTargetAmount ?: settings.monthlyTargetAmount
+                    val maxWeeks = if (showW5) 5 else 4
+                    val activeWeek = ((Calendar.getInstance().apply { timeInMillis = now }
+                        .get(Calendar.DAY_OF_MONTH) - 1) / 7 + 1).coerceIn(1, maxWeeks)
+                    defaultActiveWeek = activeWeek
 
-                if (weekUnpaidCount > 0 || summary.totalArrearsAmount > 0L) {
-                    KasNotificationHelper.showDuesArrearsNotification(
-                        context = applicationContext,
-                        unpaidCount = weekUnpaidCount.coerceAtLeast(summary.arrearsMembersCount),
-                        activeWeekNumber = activeWeek,
-                        totalArrearsAmount = summary.totalArrearsAmount
+                    val txs = db.transactionDao().getAllTransactionsForClassSync(kelas.id)
+                    val holidays = db.matrixConfigDao().getHolidaysForClassSync(kelas.id)
+                    val exemptions = db.matrixConfigDao().getExemptionsForClassSync(kelas.id)
+                    val overrides = db.matrixConfigDao().getOverridesForClassSync(kelas.id)
+
+                    val summary = DuesMatrixCalculator.calculate(
+                        roster = activeRoster,
+                        transactions = txs,
+                        monthlyTargetAmount = monthlyTarget,
+                        activeMonth = activeYm,
+                        showWeek5 = showW5,
+                        holidays = holidays,
+                        exemptions = exemptions,
+                        overrides = overrides,
+                        referenceCurrentMonth = activeYm
                     )
+
+                    val weekUnpaid = summary.rows.count { row ->
+                        val status = row.activeMonth.weekStatuses.getOrNull(activeWeek - 1)
+                        status == WeekCellStatus.UNPAID || status == WeekCellStatus.PARTIAL
+                    }.let { c -> if (c > 0) c else summary.arrearsMembersCount }
+
+                    val classUnpaid = weekUnpaid.coerceAtLeast(summary.arrearsMembersCount)
+                    if (classUnpaid > 0 || summary.totalArrearsAmount > 0L) {
+                        totalUnpaidCount += classUnpaid
+                        totalArrearsAmount += summary.totalArrearsAmount
+                        perClassParts.add("${kelas.nama}: $classUnpaid siswa (${com.example.data.formatRupiah(summary.totalArrearsAmount)})")
+                    }
                 }
+            } else {
+                // Fallback if kelas table empty in legacy test
+                val roster = KasReminderManager.getStudentRoster(applicationContext)
+                if (roster.isNotEmpty()) {
+                    val transactions = db.transactionDao().getAllTransactionsSync()
+                    val holidays = db.matrixConfigDao().getHolidaysSync()
+                    val exemptions = db.matrixConfigDao().getExemptionsSync()
+                    val overrides = db.matrixConfigDao().getOverridesSync()
+                    val maxWeeks = if (settings.showWeek5) 5 else 4
+                    val activeWeek = ((Calendar.getInstance().apply { timeInMillis = now }
+                        .get(Calendar.DAY_OF_MONTH) - 1) / 7 + 1).coerceIn(1, maxWeeks)
+                    defaultActiveWeek = activeWeek
+
+                    val summary = DuesMatrixCalculator.calculate(
+                        roster = roster,
+                        transactions = transactions,
+                        monthlyTargetAmount = settings.monthlyTargetAmount,
+                        activeMonth = activeYm,
+                        showWeek5 = settings.showWeek5,
+                        holidays = holidays,
+                        exemptions = exemptions,
+                        overrides = overrides,
+                        referenceCurrentMonth = activeYm
+                    )
+                    totalUnpaidCount = summary.rows.count { row ->
+                        val status = row.activeMonth.weekStatuses.getOrNull(activeWeek - 1)
+                        status == WeekCellStatus.UNPAID || status == WeekCellStatus.PARTIAL
+                    }.let { c -> if (c > 0) c else summary.arrearsMembersCount }
+                        .coerceAtLeast(summary.arrearsMembersCount)
+                    totalArrearsAmount = summary.totalArrearsAmount
+                }
+            }
+
+            if (totalUnpaidCount > 0 || totalArrearsAmount > 0L) {
+                val multiClassDetail = if (perClassParts.size > 1) {
+                    "$totalUnpaidCount siswa menunggak (${perClassParts.joinToString(" • ")})"
+                } else {
+                    null
+                }
+                KasNotificationHelper.showDuesArrearsNotification(
+                    context = applicationContext,
+                    unpaidCount = totalUnpaidCount,
+                    activeWeekNumber = defaultActiveWeek,
+                    totalArrearsAmount = totalArrearsAmount,
+                    detailSummary = multiClassDetail
+                )
             }
             KasReminderScheduler.evaluateAndMaybeNotifyBackupRed(applicationContext)
         }

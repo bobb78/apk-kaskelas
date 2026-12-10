@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.core.content.FileProvider
+import com.example.diagnostics.LocalDiagnosticsLogger
 import java.io.File
 import java.io.FileOutputStream
 
@@ -33,38 +34,56 @@ object ReceiptImageStorage {
      * Copies and compresses an image from a content Uri (Photo Picker / Camera) into internal
      * filesDir/receipts/ so it persists safely across app restarts without storage permissions.
      */
-    fun saveReceiptFromUri(context: Context, sourceUri: Uri): String? {
+    fun saveReceiptFromUriResult(context: Context, sourceUri: Uri): Result<String> {
         return runCatching {
             val bitmap = decodeScaledBitmapFromUri(context, sourceUri, MAX_STORED_DIMENSION)
-                ?: return@runCatching null
+                ?: throw java.io.IOException("Foto nota rusak atau tidak dapat dibaca.")
             try {
                 saveBitmapToReceiptsDir(context, bitmap)
             } finally {
                 bitmap.recycle()
             }
-        }.getOrNull()
+        }.onFailure { err ->
+            LocalDiagnosticsLogger.logError(context, "ReceiptStorage", "Gagal menyimpan foto dari galeri", err)
+        }
+    }
+
+    fun saveReceiptFromUri(context: Context, sourceUri: Uri): String? {
+        return saveReceiptFromUriResult(context, sourceUri).getOrNull()
+    }
+
+    fun saveReceiptFromFileResult(context: Context, sourceFile: File): Result<String> {
+        if (!sourceFile.exists() || sourceFile.length() <= 0L) {
+            val err = java.io.IOException("File foto kamera kosong atau tidak ditemukan.")
+            LocalDiagnosticsLogger.logError(context, "ReceiptStorage", "File kamera kosong", err)
+            return Result.failure(err)
+        }
+        return runCatching {
+            val bitmap = decodeScaledBitmapFromFile(sourceFile.absolutePath, MAX_STORED_DIMENSION)
+                ?: throw java.io.IOException("Foto kamera rusak atau tidak dapat didekode.")
+            try {
+                saveBitmapToReceiptsDir(context, bitmap)
+            } finally {
+                bitmap.recycle()
+            }
+        }.onFailure { err ->
+            LocalDiagnosticsLogger.logError(context, "ReceiptStorage", "Gagal menyimpan foto kamera", err)
+        }
     }
 
     fun saveReceiptFromFile(context: Context, sourceFile: File): String? {
-        if (!sourceFile.exists()) return null
-        return runCatching {
-            val bitmap = decodeScaledBitmapFromFile(sourceFile.absolutePath, MAX_STORED_DIMENSION)
-                ?: return@runCatching null
-            try {
-                saveBitmapToReceiptsDir(context, bitmap)
-            } finally {
-                bitmap.recycle()
-            }
-        }.getOrNull()
+        return saveReceiptFromFileResult(context, sourceFile).getOrNull()
     }
 
     private fun saveBitmapToReceiptsDir(context: Context, bitmap: Bitmap): String {
         val receiptsDir = File(context.filesDir, RECEIPTS_DIR).apply {
             if (!exists()) mkdirs()
         }
-        val targetFile = File(receiptsDir, "receipt_${System.currentTimeMillis()}.jpg")
-        FileOutputStream(targetFile).use { fos ->
-            bitmap.compress(Bitmap.CompressFormat.JPEG, 85, fos)
+        val targetFile = File(receiptsDir, "receipt_${System.currentTimeMillis()}_${System.nanoTime() % 10000}.jpg")
+        FileSafetyUtils.writeAtomic(targetFile) { fos ->
+            if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 85, fos)) {
+                throw java.io.IOException("Gagal mengompresi foto nota")
+            }
         }
         return targetFile.absolutePath
     }
@@ -118,22 +137,24 @@ object ReceiptImageStorage {
 
     /**
      * Encodes an existing receipt photo as JPEG (quality 80), downscaling proportionally
-     * only when either dimension exceeds 1600px. Returns null if source is missing/unreadable.
+     * only when either dimension exceeds 1600px. Returns null if source is missing/unreadable/corrupt.
      */
     fun exportReceiptJpegForBackup(context: Context, pathOrUri: String): ByteArray? {
         if (pathOrUri.isBlank()) return null
-        return runCatching {
-            val bitmap = loadExactBoundedBitmap(context, pathOrUri, 1600) ?: return@runCatching null
+        return try {
+            val bitmap = loadExactBoundedBitmap(context, pathOrUri, 1600) ?: return null
             try {
                 val out = java.io.ByteArrayOutputStream()
                 val ok = bitmap.compress(Bitmap.CompressFormat.JPEG, 80, out)
-                if (!ok) return@runCatching null
+                if (!ok) return null
                 val bytes = out.toByteArray()
                 bytes.takeIf { it.isNotEmpty() }
             } finally {
-                bitmap.recycle()
+                if (!bitmap.isRecycled) bitmap.recycle()
             }
-        }.getOrNull()
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     fun getReceiptsDirectory(context: Context): File {
@@ -150,47 +171,64 @@ object ReceiptImageStorage {
     }
 
     fun loadExactBoundedBitmap(context: Context?, pathOrUri: String, maxDim: Int): Bitmap? {
-        val decoded = loadBitmap(context, pathOrUri, maxDim) ?: return null
-        val w = decoded.width
-        val h = decoded.height
-        val maxSide = maxOf(w, h)
-        if (maxSide <= maxDim) return decoded
-        val scale = maxDim.toFloat() / maxSide.toFloat()
-        val targetW = (w * scale).toInt().coerceAtLeast(1)
-        val targetH = (h * scale).toInt().coerceAtLeast(1)
-        val scaled = Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
-        if (scaled !== decoded) {
-            decoded.recycle()
+        return try {
+            val decoded = loadBitmap(context, pathOrUri, maxDim) ?: return null
+            val w = decoded.width
+            val h = decoded.height
+            val maxSide = maxOf(w, h)
+            if (maxSide <= maxDim) return decoded
+            val scale = maxDim.toFloat() / maxSide.toFloat()
+            val targetW = (w * scale).toInt().coerceAtLeast(1)
+            val targetH = (h * scale).toInt().coerceAtLeast(1)
+            val scaled = Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
+            if (scaled !== decoded) {
+                decoded.recycle()
+            }
+            scaled
+        } catch (_: Throwable) {
+            null
         }
-        return scaled
     }
 
     private fun decodeScaledBitmapFromUri(context: Context, uri: Uri, maxDim: Int): Bitmap? {
-        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        val openedBounds = context.contentResolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, boundsOpts)
-            true
-        } ?: false
-        if (!openedBounds || boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) {
-            return null
+        return try {
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            val openedBounds = context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, boundsOpts)
+                true
+            } ?: false
+            if (!openedBounds || boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) {
+                return null
+            }
+            val sampleSize = calculateInSampleSize(boundsOpts.outWidth, boundsOpts.outHeight, maxDim)
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, decodeOpts)
+            }?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+        } catch (_: Throwable) {
+            null
         }
-        val sampleSize = calculateInSampleSize(boundsOpts.outWidth, boundsOpts.outHeight, maxDim)
-        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-        return context.contentResolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, decodeOpts)
-        }?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
     }
 
     private fun decodeScaledBitmapFromFile(filePath: String, maxDim: Int): Bitmap? {
-        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(filePath, boundsOpts)
-        if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) {
-            return null
+        return try {
+            val f = File(filePath)
+            if (!f.exists() || !f.isFile || f.length() <= 0L) return null
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(filePath, boundsOpts)
+            if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) {
+                return null
+            }
+            val sampleSize = calculateInSampleSize(boundsOpts.outWidth, boundsOpts.outHeight, maxDim)
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+            BitmapFactory.decodeFile(filePath, decodeOpts)
+                ?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+        } catch (_: Throwable) {
+            null
         }
-        val sampleSize = calculateInSampleSize(boundsOpts.outWidth, boundsOpts.outHeight, maxDim)
-        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-        return BitmapFactory.decodeFile(filePath, decodeOpts)
-            ?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
     }
 
     private fun calculateInSampleSize(width: Int, height: Int, maxDim: Int): Int {

@@ -99,11 +99,13 @@ fun KasGoalsScreen(
     val goals by viewModel.allGoals.collectAsStateWithLifecycle()
     val contributions by viewModel.allGoalContributions.collectAsStateWithLifecycle()
     val totalCollected by viewModel.totalGoalsCollected.collectAsStateWithLifecycle()
+    val isArchived by viewModel.isActiveClassArchived.collectAsStateWithLifecycle()
 
     KasGoalsContent(
         goals = goals,
         contributions = contributions,
         totalCollected = totalCollected,
+        isReadOnly = isArchived,
         onNavigateBack = onNavigateBack,
         onSaveGoal = { existing, title, target, iconKey, catLabel, notes ->
             viewModel.addOrUpdateGoal(
@@ -167,6 +169,7 @@ fun KasGoalsContent(
         isWithdrawal: Boolean,
         notes: String
     ) -> Unit,
+    isReadOnly: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     var showCreateEditDialog by remember { mutableStateOf(false) }
@@ -211,6 +214,7 @@ fun KasGoalsContent(
                         editingGoal = null
                         showCreateEditDialog = true
                     },
+                    enabled = !isReadOnly,
                     shape = RoundedCornerShape(12.dp),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                     modifier = Modifier
@@ -220,6 +224,25 @@ fun KasGoalsContent(
                     Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(4.dp))
                     Text("Buat Kantong", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        if (isReadOnly) {
+            item {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("goals_readonly_banner")
+                ) {
+                    Text(
+                        text = "Mode Arsip (Baca-Saja): Kantong Target Dana & setor/tarik tidak dapat diubah sebelum kelas dibuka kembali.",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(12.dp)
+                    )
                 }
             }
         }
@@ -341,6 +364,7 @@ fun KasGoalsContent(
                                 editingGoal = null
                                 showCreateEditDialog = true
                             },
+                            enabled = !isReadOnly,
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.testTag("empty_create_goal_button")
                         ) {
@@ -359,6 +383,7 @@ fun KasGoalsContent(
                     contributions = goalContributions,
                     incomeClr = incomeClr,
                     incomeBg = incomeBg,
+                    isReadOnly = isReadOnly,
                     onDeposit = { activeContributionGoal = goal to false },
                     onWithdraw = { activeContributionGoal = goal to true },
                     onEdit = {
@@ -426,7 +451,8 @@ private fun GoalBucketCard(
     onDeposit: () -> Unit,
     onWithdraw: () -> Unit,
     onEdit: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    isReadOnly: Boolean = false
 ) {
     val expenseClr = kasExpenseColor()
     OutlinedCard(
@@ -519,6 +545,7 @@ private fun GoalBucketCard(
                     }
                     IconButton(
                         onClick = onEdit,
+                        enabled = !isReadOnly,
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .testTag("goal_edit_${goal.id}")
@@ -527,6 +554,7 @@ private fun GoalBucketCard(
                     }
                     IconButton(
                         onClick = onDelete,
+                        enabled = !isReadOnly,
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .testTag("goal_delete_${goal.id}")
@@ -637,7 +665,7 @@ private fun GoalBucketCard(
             ) {
                 OutlinedButton(
                     onClick = onWithdraw,
-                    enabled = goal.currentAmount > 0L,
+                    enabled = !isReadOnly && goal.currentAmount > 0L,
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp)
@@ -652,6 +680,7 @@ private fun GoalBucketCard(
 
                 FilledTonalButton(
                     onClick = onDeposit,
+                    enabled = !isReadOnly,
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp)

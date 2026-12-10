@@ -36,9 +36,11 @@ object KasReceiptExporter {
         context: Context,
         transaction: TransactionEntity,
         classNameLabel: String,
-        signatures: PdfSignatureData
+        signatures: PdfSignatureData,
+        schoolName: String = "",
+        tahunAjaran: String = ""
     ): File {
-        val dir = File(context.cacheDir, "receipts_export").apply {
+        val dir = File(context.cacheDir, "exports/receipts").apply {
             if (!exists()) mkdirs()
         }
         cleanupOldReceipts(dir)
@@ -51,11 +53,13 @@ object KasReceiptExporter {
             val canvas = Canvas(bmp)
             canvas.save()
             canvas.scale(PNG_WIDTH_PX / A5_WIDTH_PT.toFloat(), PNG_HEIGHT_PX / A5_HEIGHT_PT.toFloat())
-            drawReceiptScene(canvas, transaction, classNameLabel, signatures)
+            drawReceiptScene(canvas, transaction, classNameLabel, signatures, schoolName, tahunAjaran)
             canvas.restore()
 
-            FileOutputStream(outFile).use { fos ->
-                bmp.compress(Bitmap.CompressFormat.PNG, 100, fos)
+            FileSafetyUtils.writeAtomic(outFile) { fos ->
+                if (!bmp.compress(Bitmap.CompressFormat.PNG, 100, fos)) {
+                    throw java.io.IOException("Gagal menyimpan gambar kwitansi PNG")
+                }
             }
         } finally {
             if (!bmp.isRecycled) bmp.recycle()
@@ -67,9 +71,11 @@ object KasReceiptExporter {
         context: Context,
         transaction: TransactionEntity,
         classNameLabel: String,
-        signatures: PdfSignatureData
+        signatures: PdfSignatureData,
+        schoolName: String = "",
+        tahunAjaran: String = ""
     ): File {
-        val dir = File(context.cacheDir, "receipts_export").apply {
+        val dir = File(context.cacheDir, "exports/receipts").apply {
             if (!exists()) mkdirs()
         }
         cleanupOldReceipts(dir)
@@ -77,8 +83,8 @@ object KasReceiptExporter {
             .replace('/', '_')
             .replace(Regex("[^A-Za-z0-9_-]"), "")
         val outFile = File(dir, "Kwitansi_${safeNo}_A5.pdf")
-        FileOutputStream(outFile).use { fos ->
-            writeReceiptPdfToStream(fos, transaction, classNameLabel, signatures)
+        FileSafetyUtils.writeAtomic(outFile) { fos ->
+            writeReceiptPdfToStream(fos, transaction, classNameLabel, signatures, schoolName, tahunAjaran)
         }
         return outFile
     }
@@ -87,13 +93,15 @@ object KasReceiptExporter {
         outputStream: OutputStream,
         transaction: TransactionEntity,
         classNameLabel: String,
-        signatures: PdfSignatureData
+        signatures: PdfSignatureData,
+        schoolName: String = "",
+        tahunAjaran: String = ""
     ) {
         val pdfDocument = PdfDocument()
         try {
             val pageInfo = PdfDocument.PageInfo.Builder(A5_WIDTH_PT, A5_HEIGHT_PT, 1).create()
             val page = pdfDocument.startPage(pageInfo)
-            drawReceiptScene(page.canvas, transaction, classNameLabel, signatures)
+            drawReceiptScene(page.canvas, transaction, classNameLabel, signatures, schoolName, tahunAjaran)
             pdfDocument.finishPage(page)
             pdfDocument.writeTo(outputStream)
         } finally {
@@ -124,7 +132,9 @@ object KasReceiptExporter {
         canvas: Canvas,
         transaction: TransactionEntity,
         classNameLabel: String,
-        signatures: PdfSignatureData
+        signatures: PdfSignatureData,
+        schoolName: String = "",
+        tahunAjaran: String = ""
     ) {
         val w = A5_WIDTH_PT.toFloat()
         val h = A5_HEIGHT_PT.toFloat()
@@ -192,7 +202,14 @@ object KasReceiptExporter {
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
         val cleanClass = classNameLabel.trim().ifBlank { "Kas Kelas" }
-        canvas.drawText(cleanClass.uppercase(idLocale), 40f, 46f, schoolPaint)
+        val cleanSchool = schoolName.trim()
+        val cleanTa = tahunAjaran.trim()
+        val headerMeta = buildString {
+            if (cleanSchool.isNotBlank()) append("$cleanSchool • ")
+            append(cleanClass)
+            if (cleanTa.isNotBlank()) append(" ($cleanTa)")
+        }
+        canvas.drawText(truncateText(headerMeta.uppercase(idLocale), schoolPaint, w - 250f), 40f, 46f, schoolPaint)
         canvas.drawText("KWITANSI PEMBAYARAN", 40f, 70f, titlePaint)
 
         // Receipt Number pill on top-right

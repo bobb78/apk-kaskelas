@@ -35,7 +35,10 @@ object VisualRecapPosterGenerator {
         classNameLabel: String = "Kas Kelas",
         periodLabel: String = unpaidSummary.monthLabel.ifBlank {
             SimpleDateFormat("MMMM yyyy", idLocale).format(Date())
-        }
+        },
+        tahunAjaran: String = "",
+        schoolName: String = "",
+        openingSaldo: Long = 0L
     ): Bitmap {
         val bitmap = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
@@ -85,14 +88,25 @@ object VisualRecapPosterGenerator {
             textSize = 54f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
-        canvas.drawText(classNameLabel.uppercase(idLocale), margin, 178f, headerTitlePaint)
+        val displayHeader = if (tahunAjaran.isNotBlank()) {
+            "$classNameLabel ($tahunAjaran)"
+        } else {
+            classNameLabel
+        }
+        canvas.drawText(truncate(displayHeader.uppercase(idLocale), headerTitlePaint, contentW), margin, 178f, headerTitlePaint)
 
         val subtitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#DBEAFE")
-            textSize = 28f
+            textSize = 26f
         }
         val timestamp = SimpleDateFormat("dd MMM yyyy, HH:mm", idLocale).format(Date())
-        canvas.drawText("Periode $periodLabel  •  Update $timestamp", margin, 222f, subtitlePaint)
+        val schoolPrefix = if (schoolName.isNotBlank()) "${schoolName.trim()}  •  " else ""
+        canvas.drawText(
+            truncate("${schoolPrefix}Periode $periodLabel  •  Update $timestamp", subtitlePaint, contentW),
+            margin,
+            222f,
+            subtitlePaint
+        )
 
         // Main White Sheet Card
         val sheetRect = RectF(margin, 264f, WIDTH - margin, HEIGHT - 110f)
@@ -133,7 +147,12 @@ object VisualRecapPosterGenerator {
             color = Color.parseColor("#E0F2FE")
             textSize = 24f
         }
-        canvas.drawText("Berdasarkan ${summary.totalCount} transaksi tercatat", innerMargin + 36f, y + 184f, countMetaPaint)
+        val metaLine = if (openingSaldo != 0L) {
+            "Saldo Awal: ${formatRupiah(openingSaldo)}  •  ${summary.totalCount} transaksi"
+        } else {
+            "Berdasarkan ${summary.totalCount} transaksi tercatat"
+        }
+        canvas.drawText(metaLine, innerMargin + 36f, y + 184f, countMetaPaint)
 
         y += 242f
 
@@ -278,13 +297,18 @@ object VisualRecapPosterGenerator {
         context: Context,
         summary: KasSummary,
         unpaidSummary: UnpaidSummary,
-        classNameLabel: String = "Kas Kelas"
+        classNameLabel: String = "Kas Kelas",
+        tahunAjaran: String = "",
+        schoolName: String = "",
+        openingSaldo: Long = 0L
     ): File {
         val exportDir = File(context.cacheDir, "exports").apply {
             if (!exists()) mkdirs()
         }
         exportDir.listFiles()?.forEach { old ->
-            if (old.isFile && old.name.startsWith("Rekap_Kas_Kelas_") && old.name.endsWith(".png")) {
+            if (old.isFile && !old.name.startsWith(".") && !old.name.endsWith(".tmp") &&
+                old.name.startsWith("Rekap_Kas_Kelas_") && old.name.endsWith(".png")
+            ) {
                 old.delete()
             }
         }
@@ -292,10 +316,13 @@ object VisualRecapPosterGenerator {
         val bitmap = generatePosterBitmap(
             summary = summary,
             unpaidSummary = unpaidSummary,
-            classNameLabel = classNameLabel
+            classNameLabel = classNameLabel,
+            tahunAjaran = tahunAjaran,
+            schoolName = schoolName,
+            openingSaldo = openingSaldo
         )
         try {
-            FileOutputStream(outFile).use { fos ->
+            FileSafetyUtils.writeAtomic(outFile) { fos ->
                 writePosterPng(bitmap, fos)
             }
         } finally {

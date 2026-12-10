@@ -346,9 +346,18 @@ object KasDataExporter {
         zos.closeEntry()
     }
 
-    fun defaultFileName(kind: ExportDataKind, format: ExportFileFormat): String {
+    fun defaultFileName(
+        kind: ExportDataKind,
+        format: ExportFileFormat,
+        classTitle: String = ""
+    ): String {
         val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
-        return "KasKelas_${kind.slug}_$stamp.${format.extension}"
+        val safeClass = classTitle.trim()
+            .replace(Regex("[^A-Za-z0-9]+"), "_")
+            .trim('_')
+            .take(20)
+        val prefix = if (safeClass.isNotBlank()) "Kas_${safeClass}" else "KasKelas"
+        return "${prefix}_${kind.slug}_$stamp.${format.extension}"
     }
 
     fun writeExportBytes(outputStream: OutputStream, bytes: ByteArray) {
@@ -360,20 +369,22 @@ object KasDataExporter {
         context: Context,
         kind: ExportDataKind,
         format: ExportFileFormat,
-        bytes: ByteArray
+        bytes: ByteArray,
+        classTitle: String = ""
     ) {
         val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
-        val file = File(exportDir, defaultFileName(kind, format))
-        file.outputStream().use { writeExportBytes(it, bytes) }
+        val file = File(exportDir, defaultFileName(kind, format, classTitle))
+        FileSafetyUtils.writeBytesAtomic(file, bytes)
         val uri = FileProvider.getUriForFile(
             context,
             "${context.packageName}.fileprovider",
             file
         )
+        val classLabel = classTitle.trim().ifBlank { "Kas Kelas" }
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = format.mimeType
             putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_SUBJECT, "Ekspor ${kind.label} - Kas Kelas")
+            putExtra(Intent.EXTRA_SUBJECT, "Ekspor ${kind.label} - $classLabel")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         context.startActivity(Intent.createChooser(intent, "Bagikan ${kind.label} (${format.label})"))

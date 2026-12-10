@@ -15,7 +15,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +26,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -43,11 +46,14 @@ import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Leaderboard
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Savings
+import androidx.compose.material.icons.rounded.School
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -70,6 +76,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -78,6 +85,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -92,7 +100,9 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.backup.DriveAuthOutcome
 import com.example.backup.DriveBackupManager
+import com.example.data.FileSafetyUtils
 import com.example.data.KasPdfExporter
+import com.example.data.KasReadOnlyHtmlReportExporter
 import com.example.data.KasRepository
 import com.example.data.ReceiptImageStorage
 import com.example.data.RepoActionResult
@@ -100,6 +110,7 @@ import com.example.data.TransactionEntity
 import com.example.data.VisualRecapPosterGenerator
 import com.example.reminder.YearMonthKey
 import com.example.ui.components.AddEditTransactionSheet
+import com.example.ui.components.ClassSwitcherSheet
 import com.example.ui.components.DigitalSignatureDialog
 import com.example.ui.components.PdfExportScope
 import com.example.ui.components.QuickIuranSheet
@@ -153,6 +164,17 @@ fun KasHomeScreen(
     val bookLockState by viewModel.bookLockState.collectAsStateWithLifecycle()
     val trashedTransactions by viewModel.trashedTransactions.collectAsStateWithLifecycle()
     val reminderSettings by viewModel.reminderSettings.collectAsStateWithLifecycle()
+    val allClasses by viewModel.allClasses.collectAsStateWithLifecycle()
+    val activeClass by viewModel.activeClass.collectAsStateWithLifecycle()
+    val isArchived by viewModel.isActiveClassArchived.collectAsStateWithLifecycle()
+    val classSettings by viewModel.classSettings.collectAsStateWithLifecycle()
+    val activeMemberNames by viewModel.activeMemberNames.collectAsStateWithLifecycle()
+    val matrixSummary by viewModel.crossMonthDuesSummary.collectAsStateWithLifecycle()
+    val classTitle = activeClass?.displayTitle ?: reminderSettings.classNameLabel
+    val classNameOnly = activeClass?.nama?.ifBlank { reminderSettings.classNameLabel } ?: reminderSettings.classNameLabel
+    val tahunAjaran = activeClass?.tahunAjaran.orEmpty()
+    val schoolName = classSettings?.namaSekolah.orEmpty()
+    val openingSaldo = activeClass?.saldoAwal ?: 0L
     val historicalPayerNames = remember(allTransactions) {
         viewModel.getHistoricalPayerNames(allTransactions)
     }
@@ -240,26 +262,47 @@ fun KasHomeScreen(
         }
     }
 
-    var showSearchField by remember { mutableStateOf(false) }
-    var showAddSheet by remember { mutableStateOf(false) }
-    var showQuickIuranSheet by remember { mutableStateOf(false) }
-    var showShareSheet by remember { mutableStateOf(false) }
-    var activeSecondary by remember { mutableStateOf(KasSecondaryScreen.NONE) }
-    var showSignatureDialog by remember { mutableStateOf(false) }
+    var showSearchField by rememberSaveable { mutableStateOf(false) }
+    var showAddSheet by rememberSaveable { mutableStateOf(false) }
+    var showQuickIuranSheet by rememberSaveable { mutableStateOf(false) }
+    var showShareSheet by rememberSaveable { mutableStateOf(false) }
+    var showClassSwitcherSheet by rememberSaveable { mutableStateOf(false) }
+    var activeSecondaryName by rememberSaveable { mutableStateOf(KasSecondaryScreen.NONE.name) }
+    val activeSecondary = runCatching { KasSecondaryScreen.valueOf(activeSecondaryName) }
+        .getOrDefault(KasSecondaryScreen.NONE)
+    val setActiveSecondary: (KasSecondaryScreen) -> Unit = { activeSecondaryName = it.name }
+    var showSignatureDialog by rememberSaveable { mutableStateOf(false) }
     var isExportingPdf by remember { mutableStateOf(false) }
     var isExportingPoster by remember { mutableStateOf(false) }
+    var isExportingHtml by remember { mutableStateOf(false) }
     var posterPreviewBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var selectedPdfScope by remember { mutableStateOf(PdfExportScope.ALL) }
-    var selectedTransactionForDetail by remember { mutableStateOf<TransactionEntity?>(null) }
-    var transactionToEdit by remember { mutableStateOf<TransactionEntity?>(null) }
-    var activeReceiptTx by remember { mutableStateOf<TransactionEntity?>(null) }
-    var currentNavTab by remember { mutableIntStateOf(initialTab.coerceIn(0, 4)) } // 0: Beranda, 1: Riwayat, 2: Laporan, 3: Anggota, 4: Backup
+    var selectedPdfScopeName by rememberSaveable { mutableStateOf(PdfExportScope.ALL.name) }
+    val selectedPdfScope = runCatching { PdfExportScope.valueOf(selectedPdfScopeName) }
+        .getOrDefault(PdfExportScope.ALL)
+    val setSelectedPdfScope: (PdfExportScope) -> Unit = { selectedPdfScopeName = it.name }
+    var selectedTransactionForDetailId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var transactionToEditId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var activeReceiptTxId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var cachedReceiptTx by remember { mutableStateOf<TransactionEntity?>(null) }
+    val selectedTransactionForDetail = remember(selectedTransactionForDetailId, allTransactions) {
+        selectedTransactionForDetailId?.let { id -> allTransactions.firstOrNull { it.id == id } }
+    }
+    val transactionToEdit = remember(transactionToEditId, allTransactions) {
+        transactionToEditId?.let { id -> allTransactions.firstOrNull { it.id == id } }
+    }
+    val activeReceiptTx = remember(activeReceiptTxId, allTransactions, cachedReceiptTx) {
+        activeReceiptTxId?.let { id ->
+            cachedReceiptTx?.takeIf { it.id == id } ?: allTransactions.firstOrNull { it.id == id }
+        }
+    }
+    var currentNavTab by rememberSaveable { mutableIntStateOf(initialTab.coerceIn(0, 4)) } // 0: Beranda, 1: Riwayat, 2: Laporan, 3: Anggota, 4: Backup
 
     val openReceiptForTx: (TransactionEntity) -> Unit = { tx ->
         viewModel.issueOfficialReceipt(tx.id) { res ->
             when (res) {
                 is RepoActionResult.Success -> {
-                    activeReceiptTx = res.data
+                    cachedReceiptTx = res.data
+                    activeReceiptTxId = res.data.id
                 }
                 is RepoActionResult.BlockedByLock -> {
                     scope.launch { snackbarHostState.showSnackbar(res.message) }
@@ -279,16 +322,20 @@ fun KasHomeScreen(
 
     LaunchedEffect(openAddFormTrigger) {
         if (openAddFormTrigger > 0) {
-            activeSecondary = KasSecondaryScreen.NONE
+            setActiveSecondary(KasSecondaryScreen.NONE)
             currentNavTab = 0
-            transactionToEdit = null
-            showAddSheet = true
+            if (isArchived) {
+                snackbarHostState.showSnackbar("Kelas ini berstatus arsip (mode baca-saja).")
+            } else {
+                transactionToEditId = null
+                showAddSheet = true
+            }
         }
     }
 
     BackHandler(enabled = activeSecondary != KasSecondaryScreen.NONE || currentNavTab != 0) {
         if (activeSecondary != KasSecondaryScreen.NONE) {
-            activeSecondary = KasSecondaryScreen.NONE
+            setActiveSecondary(KasSecondaryScreen.NONE)
         } else {
             currentNavTab = 0
         }
@@ -297,6 +344,7 @@ fun KasHomeScreen(
     val addSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val quickIuranSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val shareSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val classSwitcherSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     val hasActiveFilter = searchQuery.isNotBlank() ||
         currentFilterType != FilterType.ALL ||
@@ -333,24 +381,29 @@ fun KasHomeScreen(
         }
     }
 
-    val scopedPdfPeriodSaldo = remember(effectivePdfScope, allTransactions) {
+    val scopedPdfPeriodSaldo = remember(effectivePdfScope, allTransactions, openingSaldo) {
         if (effectivePdfScope == PdfExportScope.THIS_MONTH) {
             viewModel.computeMonthlyPeriodSaldo(
                 allTransactions,
-                YearMonthKey.fromMillis(System.currentTimeMillis())
+                YearMonthKey.fromMillis(System.currentTimeMillis()),
+                openingSaldo
             )
         } else {
             null
         }
     }
 
-    LaunchedEffect(showShareSheet, scopedPdfSummary, unpaidSummary) {
+    LaunchedEffect(showShareSheet, scopedPdfSummary, unpaidSummary, classNameOnly, tahunAjaran, schoolName, openingSaldo) {
         if (showShareSheet) {
             val bmp = withContext(Dispatchers.IO) {
                 runCatching {
                     VisualRecapPosterGenerator.generatePosterBitmap(
                         summary = scopedPdfSummary,
-                        unpaidSummary = unpaidSummary
+                        unpaidSummary = unpaidSummary,
+                        classNameLabel = classNameOnly,
+                        tahunAjaran = tahunAjaran,
+                        schoolName = schoolName,
+                        openingSaldo = openingSaldo
                     )
                 }.getOrNull()
             }
@@ -364,7 +417,7 @@ fun KasHomeScreen(
         if (uri != null) {
             isExportingPdf = true
             scope.launch {
-                val success = withContext(Dispatchers.IO) {
+                val res = withContext(Dispatchers.IO) {
                     runCatching {
                         context.contentResolver.openOutputStream(uri)?.use { outStream ->
                             KasPdfExporter.writePdfToOutputStream(
@@ -378,16 +431,21 @@ fun KasHomeScreen(
                                 receiptBitmapLoader = { receiptPath ->
                                     ReceiptImageStorage.loadBitmap(context, receiptPath, 960)
                                 },
-                                periodSaldo = scopedPdfPeriodSaldo
+                                periodSaldo = scopedPdfPeriodSaldo,
+                                classTitle = classTitle,
+                                schoolName = schoolName,
+                                openingSaldo = openingSaldo
                             )
                         } ?: error("Gagal membuka berkas tujuan")
-                    }.isSuccess
+                    }
                 }
                 isExportingPdf = false
                 showShareSheet = false
                 snackbarHostState.showSnackbar(
-                    if (success) "Laporan PDF berhasil disimpan!"
-                    else "Gagal menyimpan laporan PDF."
+                    res.fold(
+                        onSuccess = { "Laporan PDF berhasil disimpan!" },
+                        onFailure = { FileSafetyUtils.toFriendlyStorageMessage(it, "Gagal menyimpan laporan PDF.") }
+                    )
                 )
             }
         }
@@ -399,11 +457,15 @@ fun KasHomeScreen(
         if (uri != null) {
             isExportingPoster = true
             scope.launch {
-                val success = withContext(Dispatchers.IO) {
+                val res = withContext(Dispatchers.IO) {
                     runCatching {
                         val bmp = VisualRecapPosterGenerator.generatePosterBitmap(
                             summary = scopedPdfSummary,
-                            unpaidSummary = unpaidSummary
+                            unpaidSummary = unpaidSummary,
+                            classNameLabel = classNameOnly,
+                            tahunAjaran = tahunAjaran,
+                            schoolName = schoolName,
+                            openingSaldo = openingSaldo
                         )
                         try {
                             context.contentResolver.openOutputStream(uri)?.use { outStream ->
@@ -412,13 +474,56 @@ fun KasHomeScreen(
                         } finally {
                             bmp.recycle()
                         }
-                    }.isSuccess
+                    }
                 }
                 isExportingPoster = false
                 showShareSheet = false
                 snackbarHostState.showSnackbar(
-                    if (success) "Kartu rekap visual (.png) berhasil disimpan!"
-                    else "Gagal menyimpan kartu rekap visual."
+                    res.fold(
+                        onSuccess = { "Kartu rekap visual (.png) berhasil disimpan!" },
+                        onFailure = { FileSafetyUtils.toFriendlyStorageMessage(it, "Gagal menyimpan kartu rekap visual.") }
+                    )
+                )
+            }
+        }
+    }
+
+    val saveHtmlLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/html")
+    ) { uri ->
+        if (uri != null) {
+            isExportingHtml = true
+            scope.launch {
+                val res = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val html = KasReadOnlyHtmlReportExporter.buildHtmlString(
+                            classTitle = classTitle,
+                            tahunAjaran = tahunAjaran,
+                            schoolName = schoolName,
+                            openingSaldo = openingSaldo,
+                            isArchived = isArchived,
+                            summary = scopedPdfSummary,
+                            transactions = scopedPdfTransactions,
+                            paidPayers = scopedPdfPaidPayers,
+                            unpaidMembers = unpaidSummary.unpaidMembers,
+                            goals = allGoals,
+                            matrixSummary = matrixSummary,
+                            periodLabel = scopedPeriodLabel,
+                            treasurerName = pdfSignatures.treasurerName,
+                            presidentName = pdfSignatures.presidentName
+                        )
+                        context.contentResolver.openOutputStream(uri)?.use { outStream ->
+                            KasReadOnlyHtmlReportExporter.writeHtmlToStream(outStream, html)
+                        } ?: error("Gagal membuka berkas tujuan")
+                    }
+                }
+                isExportingHtml = false
+                showShareSheet = false
+                snackbarHostState.showSnackbar(
+                    res.fold(
+                        onSuccess = { "Laporan wali kelas (.html) berhasil disimpan!" },
+                        onFailure = { FileSafetyUtils.toFriendlyStorageMessage(it, "Gagal menyimpan laporan HTML.") }
+                    )
                 )
             }
         }
@@ -433,7 +538,10 @@ fun KasHomeScreen(
             unpaidMembers = unpaidSummary.unpaidMembers,
             periodLabel = scopedPeriodLabel,
             signatures = pdfSignatures,
-            periodSaldo = scopedPdfPeriodSaldo
+            periodSaldo = scopedPdfPeriodSaldo,
+            classTitle = classTitle,
+            schoolName = schoolName,
+            openingSaldo = openingSaldo
         )
         showShareSheet = false
         if (!started) {
@@ -456,7 +564,10 @@ fun KasHomeScreen(
                         unpaidMembers = unpaidSummary.unpaidMembers,
                         periodLabel = scopedPeriodLabel,
                         signatures = pdfSignatures,
-                        periodSaldo = scopedPdfPeriodSaldo
+                        periodSaldo = scopedPdfPeriodSaldo,
+                        classTitle = classTitle,
+                        schoolName = schoolName,
+                        openingSaldo = openingSaldo
                     )
                     val pdfUri = FileProvider.getUriForFile(
                         context,
@@ -466,8 +577,8 @@ fun KasHomeScreen(
                     Intent(Intent.ACTION_SEND).apply {
                         type = "application/pdf"
                         putExtra(Intent.EXTRA_STREAM, pdfUri)
-                        putExtra(Intent.EXTRA_SUBJECT, "Laporan Keuangan Kas Kelas ($scopedPeriodLabel)")
-                        putExtra(Intent.EXTRA_TEXT, "Berikut terlampir laporan keuangan Kas Kelas dalam format PDF.")
+                        putExtra(Intent.EXTRA_SUBJECT, "Laporan Keuangan $classTitle ($scopedPeriodLabel)")
+                        putExtra(Intent.EXTRA_TEXT, "Berikut terlampir laporan keuangan $classTitle dalam format PDF.")
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
                 }
@@ -480,8 +591,10 @@ fun KasHomeScreen(
                 }.onFailure {
                     snackbarHostState.showSnackbar("Tidak ada aplikasi pembuka yang tersedia.")
                 }
-            }.onFailure {
-                snackbarHostState.showSnackbar("Gagal mengekspor laporan PDF.")
+            }.onFailure { err ->
+                snackbarHostState.showSnackbar(
+                    FileSafetyUtils.toFriendlyStorageMessage(err, "Gagal mengekspor laporan PDF.")
+                )
             }
         }
     }
@@ -494,7 +607,11 @@ fun KasHomeScreen(
                     val posterFile = VisualRecapPosterGenerator.exportToCacheFile(
                         context = context,
                         summary = scopedPdfSummary,
-                        unpaidSummary = unpaidSummary
+                        unpaidSummary = unpaidSummary,
+                        classNameLabel = classNameOnly,
+                        tahunAjaran = tahunAjaran,
+                        schoolName = schoolName,
+                        openingSaldo = openingSaldo
                     )
                     val posterUri = FileProvider.getUriForFile(
                         context,
@@ -504,8 +621,8 @@ fun KasHomeScreen(
                     Intent(Intent.ACTION_SEND).apply {
                         type = "image/png"
                         putExtra(Intent.EXTRA_STREAM, posterUri)
-                        putExtra(Intent.EXTRA_SUBJECT, "Kartu Rekap Kas Kelas ($scopedPeriodLabel)")
-                        putExtra(Intent.EXTRA_TEXT, "Berikut ringkasan visual saldo & progres iuran Kas Kelas.")
+                        putExtra(Intent.EXTRA_SUBJECT, "Kartu Rekap $classTitle ($scopedPeriodLabel)")
+                        putExtra(Intent.EXTRA_TEXT, "Berikut ringkasan visual saldo & progres iuran $classTitle.")
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
                 }
@@ -518,8 +635,50 @@ fun KasHomeScreen(
                 }.onFailure {
                     snackbarHostState.showSnackbar("Tidak ada aplikasi pembuka yang tersedia.")
                 }
-            }.onFailure {
-                snackbarHostState.showSnackbar("Gagal mengekspor kartu rekap visual.")
+            }.onFailure { err ->
+                snackbarHostState.showSnackbar(
+                    FileSafetyUtils.toFriendlyStorageMessage(err, "Gagal mengekspor kartu rekap visual.")
+                )
+            }
+        }
+    }
+
+    val shareHtmlReport: () -> Unit = {
+        isExportingHtml = true
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    KasReadOnlyHtmlReportExporter.exportToCacheFile(
+                        context = context,
+                        classTitle = classTitle,
+                        tahunAjaran = tahunAjaran,
+                        schoolName = schoolName,
+                        openingSaldo = openingSaldo,
+                        isArchived = isArchived,
+                        summary = scopedPdfSummary,
+                        transactions = scopedPdfTransactions,
+                        paidPayers = scopedPdfPaidPayers,
+                        unpaidMembers = unpaidSummary.unpaidMembers,
+                        goals = allGoals,
+                        matrixSummary = matrixSummary,
+                        periodLabel = scopedPeriodLabel,
+                        treasurerName = pdfSignatures.treasurerName,
+                        presidentName = pdfSignatures.presidentName
+                    )
+                }
+            }
+            isExportingHtml = false
+            showShareSheet = false
+            res.onSuccess { htmlFile ->
+                runCatching {
+                    KasReadOnlyHtmlReportExporter.shareHtmlFile(context, htmlFile, classTitle)
+                }.onFailure {
+                    snackbarHostState.showSnackbar("Tidak ada aplikasi pembuka yang tersedia.")
+                }
+            }.onFailure { err ->
+                snackbarHostState.showSnackbar(
+                    FileSafetyUtils.toFriendlyStorageMessage(err, "Gagal menyiapkan laporan HTML wali kelas.")
+                )
             }
         }
     }
@@ -677,7 +836,7 @@ fun KasHomeScreen(
 
                             if (activeSecondary == KasSecondaryScreen.NONE) {
                                 FilledTonalIconButton(
-                                    onClick = { activeSecondary = KasSecondaryScreen.GOALS },
+                                    onClick = { setActiveSecondary(KasSecondaryScreen.GOALS) },
                                     colors = IconButtonDefaults.filledTonalIconButtonColors(
                                         containerColor = if (allGoals.isNotEmpty()) {
                                             MaterialTheme.colorScheme.primaryContainer
@@ -733,6 +892,131 @@ fun KasHomeScreen(
                                     imageVector = Icons.Rounded.PictureAsPdf,
                                     contentDescription = "Ekspor PDF & Bagikan Laporan"
                                 )
+                            }
+                        }
+                    }
+
+                    // Active Class Switcher Pill Bar
+                    if (activeSecondary == KasSecondaryScreen.NONE) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                MaterialTheme.colorScheme.outlineVariant
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp)
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { showClassSwitcherSheet = true }
+                                .testTag("class_switcher_button")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.School,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = classTitle,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (schoolName.isNotBlank()) {
+                                            Text(
+                                                text = schoolName,
+                                                fontSize = 10.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (allClasses.size > 1) {
+                                        Text(
+                                            text = "${allClasses.size} kelas",
+                                            fontSize = 10.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                                        contentDescription = "Ganti kelas & tahun ajaran",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (isArchived) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp)
+                                .testTag("archived_class_banner")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Archive,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Mode Arsip (Baca-Saja)",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                                    )
+                                }
+                                TextButton(
+                                    onClick = {
+                                        viewModel.unarchiveClass { _, msg ->
+                                            scope.launch { snackbarHostState.showSnackbar(msg) }
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("unarchive_class_banner_button")
+                                ) {
+                                    Text("Buka Kembali", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
                             }
                         }
                     }
@@ -810,7 +1094,7 @@ fun KasHomeScreen(
                 NavigationBarItem(
                     selected = isHomeSelected,
                     onClick = {
-                        activeSecondary = KasSecondaryScreen.NONE
+                        setActiveSecondary(KasSecondaryScreen.NONE)
                         currentNavTab = 0
                     },
                     icon = {
@@ -833,7 +1117,7 @@ fun KasHomeScreen(
                 NavigationBarItem(
                     selected = isHistorySelected,
                     onClick = {
-                        activeSecondary = KasSecondaryScreen.NONE
+                        setActiveSecondary(KasSecondaryScreen.NONE)
                         currentNavTab = 1
                     },
                     icon = {
@@ -858,7 +1142,7 @@ fun KasHomeScreen(
                 NavigationBarItem(
                     selected = isReportSelected,
                     onClick = {
-                        activeSecondary = KasSecondaryScreen.NONE
+                        setActiveSecondary(KasSecondaryScreen.NONE)
                         currentNavTab = 2
                     },
                     icon = {
@@ -884,7 +1168,7 @@ fun KasHomeScreen(
                 NavigationBarItem(
                     selected = isReminderSelected,
                     onClick = {
-                        activeSecondary = KasSecondaryScreen.NONE
+                        setActiveSecondary(KasSecondaryScreen.NONE)
                         currentNavTab = 3
                     },
                     icon = {
@@ -924,7 +1208,7 @@ fun KasHomeScreen(
                 NavigationBarItem(
                     selected = isBackupSelected,
                     onClick = {
-                        activeSecondary = KasSecondaryScreen.NONE
+                        setActiveSecondary(KasSecondaryScreen.NONE)
                         currentNavTab = 4
                     },
                     icon = {
@@ -947,10 +1231,10 @@ fun KasHomeScreen(
             }
         },
         floatingActionButton = {
-            if (activeSecondary == KasSecondaryScreen.NONE && currentNavTab <= 2) {
+            if (activeSecondary == KasSecondaryScreen.NONE && currentNavTab <= 2 && !isArchived) {
                 ExtendedFloatingActionButton(
                     onClick = {
-                        transactionToEdit = null
+                        transactionToEditId = null
                         showAddSheet = true
                     },
                     icon = {
@@ -983,7 +1267,7 @@ fun KasHomeScreen(
                 KasSecondaryScreen.GOALS -> {
                     KasGoalsScreen(
                         viewModel = viewModel,
-                        onNavigateBack = { activeSecondary = KasSecondaryScreen.NONE },
+                        onNavigateBack = { setActiveSecondary(KasSecondaryScreen.NONE) },
                         onShowMessage = { msg ->
                             scope.launch { snackbarHostState.showSnackbar(msg) }
                         },
@@ -994,7 +1278,7 @@ fun KasHomeScreen(
                 KasSecondaryScreen.AUDIT_LOG -> {
                     KasAuditLogScreen(
                         viewModel = viewModel,
-                        onNavigateBack = { activeSecondary = KasSecondaryScreen.NONE },
+                        onNavigateBack = { setActiveSecondary(KasSecondaryScreen.NONE) },
                         modifier = Modifier.widthIn(max = 680.dp)
                     )
                 }
@@ -1002,7 +1286,7 @@ fun KasHomeScreen(
                 KasSecondaryScreen.TRASH -> {
                     KasTrashScreen(
                         viewModel = viewModel,
-                        onNavigateBack = { activeSecondary = KasSecondaryScreen.NONE },
+                        onNavigateBack = { setActiveSecondary(KasSecondaryScreen.NONE) },
                         onShowMessage = { msg ->
                             scope.launch { snackbarHostState.showSnackbar(msg) }
                         },
@@ -1013,7 +1297,7 @@ fun KasHomeScreen(
                 KasSecondaryScreen.OPNAME -> {
                     KasOpnameScreen(
                         viewModel = viewModel,
-                        onNavigateBack = { activeSecondary = KasSecondaryScreen.NONE },
+                        onNavigateBack = { setActiveSecondary(KasSecondaryScreen.NONE) },
                         onShowMessage = { msg ->
                             scope.launch { snackbarHostState.showSnackbar(msg) }
                         },
@@ -1024,7 +1308,7 @@ fun KasHomeScreen(
                 KasSecondaryScreen.BOOK_CLOSE -> {
                     KasBookCloseScreen(
                         viewModel = viewModel,
-                        onNavigateBack = { activeSecondary = KasSecondaryScreen.NONE },
+                        onNavigateBack = { setActiveSecondary(KasSecondaryScreen.NONE) },
                         onShowMessage = { msg ->
                             scope.launch { snackbarHostState.showSnackbar(msg) }
                         },
@@ -1038,15 +1322,21 @@ fun KasHomeScreen(
                             transactionViewModel = transactionViewModel,
                             kasViewModel = viewModel,
                             onAddTransactionClick = {
-                                transactionToEdit = null
-                                showAddSheet = true
+                                if (isArchived) {
+                                    scope.launch { snackbarHostState.showSnackbar("Kelas sedang diarsipkan (mode baca-saja).") }
+                                } else {
+                                    transactionToEditId = null
+                                    showAddSheet = true
+                                }
                             },
-                            onTransactionClick = { selectedTransactionForDetail = it },
+                            onTransactionClick = { selectedTransactionForDetailId = it.id },
                             trashedCount = trashedTransactions.size,
-                            onOpenTrashClick = { activeSecondary = KasSecondaryScreen.TRASH },
+                            onOpenTrashClick = { setActiveSecondary(KasSecondaryScreen.TRASH) },
                             onShowMessage = { msg ->
                                 scope.launch { snackbarHostState.showSnackbar(msg) }
-                            }
+                            },
+                            activeClassTitle = classTitle,
+                            isReadOnly = isArchived
                         )
                     }
 
@@ -1054,18 +1344,23 @@ fun KasHomeScreen(
                         KasReportScreen(
                             viewModel = viewModel,
                             onNavigateBack = { currentNavTab = 0 },
-                            onSelectTransaction = { selectedTransactionForDetail = it },
+                            onSelectTransaction = { selectedTransactionForDetailId = it.id },
                             onShareReport = shareReport,
                             pdfSignatures = pdfSignatures,
                             onOpenSignatureDialog = { showSignatureDialog = true },
                             onSharePosterPng = sharePosterPng,
-                            onOpenAuditLogClick = { activeSecondary = KasSecondaryScreen.AUDIT_LOG },
-                            onOpenOpnameClick = { activeSecondary = KasSecondaryScreen.OPNAME },
-                            onOpenBookCloseClick = { activeSecondary = KasSecondaryScreen.BOOK_CLOSE },
+                            onOpenAuditLogClick = { setActiveSecondary(KasSecondaryScreen.AUDIT_LOG) },
+                            onOpenOpnameClick = { setActiveSecondary(KasSecondaryScreen.OPNAME) },
+                            onOpenBookCloseClick = { setActiveSecondary(KasSecondaryScreen.BOOK_CLOSE) },
                             onShowMessage = { msg ->
                                 scope.launch { snackbarHostState.showSnackbar(msg) }
                             },
-                            modifier = Modifier.widthIn(max = 680.dp)
+                            modifier = Modifier.widthIn(max = 680.dp),
+                            activeClassTitle = classTitle,
+                            schoolName = schoolName,
+                            openingSaldo = openingSaldo,
+                            isReadOnly = isArchived,
+                            onShareHtmlReport = shareHtmlReport
                         )
                     }
 
@@ -1099,27 +1394,42 @@ fun KasHomeScreen(
                     }
 
                     else -> {
+                        val guardedQuickIuran: () -> Unit = {
+                            if (isArchived) {
+                                scope.launch { snackbarHostState.showSnackbar("Kelas sedang diarsipkan (mode baca-saja).") }
+                            } else {
+                                showQuickIuranSheet = true
+                            }
+                        }
+                        val guardedAddTx: () -> Unit = {
+                            if (isArchived) {
+                                scope.launch { snackbarHostState.showSnackbar("Kelas sedang diarsipkan (mode baca-saja).") }
+                            } else {
+                                transactionToEditId = null
+                                showAddSheet = true
+                            }
+                        }
                         if (transactionViewModel != null) {
                             MainDashboardScreen(
                                 transactionViewModel = transactionViewModel,
                                 monthlyTrendPoints = analyticsData.monthlyTrendPoints,
                                 goalsCount = allGoals.size,
                                 goalsCollectedAmount = totalGoalsCollected,
-                                onQuickIuranClick = { showQuickIuranSheet = true },
+                                onQuickIuranClick = guardedQuickIuran,
                                 onOpenHistoryClick = { currentNavTab = 1 },
                                 onOpenReportsClick = { currentNavTab = 2 },
-                                onOpenGoalsClick = { activeSecondary = KasSecondaryScreen.GOALS },
+                                onOpenGoalsClick = { setActiveSecondary(KasSecondaryScreen.GOALS) },
                                 onOpenMatrixClick = { currentNavTab = 3 },
                                 onExportPdfClick = shareReport,
-                                onAddTransactionClick = {
-                                    transactionToEdit = null
-                                    showAddSheet = true
-                                },
-                                onTransactionClick = { selectedTransactionForDetail = it },
+                                onAddTransactionClick = guardedAddTx,
+                                onTransactionClick = { selectedTransactionForDetailId = it.id },
                                 driveBackupSettings = driveBackupSettings,
                                 isBackupBusy = backupUiState.isBusy,
                                 onBackupNowClick = triggerHomeBackupNow,
-                                onOpenBackupClick = { currentNavTab = 4 }
+                                onOpenBackupClick = { currentNavTab = 4 },
+                                classTitle = classTitle,
+                                openingSaldo = openingSaldo,
+                                isArchived = isArchived
                             )
                         } else {
                             MainDashboardContent(
@@ -1134,21 +1444,21 @@ fun KasHomeScreen(
                                 onFilterTypeChange = { viewModel.setFilterType(it) },
                                 onCategoryFilterChange = { viewModel.setCategoryFilter(it) },
                                 onResetFilters = { viewModel.resetFilters() },
-                                onQuickIuranClick = { showQuickIuranSheet = true },
+                                onQuickIuranClick = guardedQuickIuran,
                                 onOpenHistoryClick = { currentNavTab = 1 },
                                 onOpenReportsClick = { currentNavTab = 2 },
-                                onOpenGoalsClick = { activeSecondary = KasSecondaryScreen.GOALS },
+                                onOpenGoalsClick = { setActiveSecondary(KasSecondaryScreen.GOALS) },
                                 onOpenMatrixClick = { currentNavTab = 3 },
                                 onExportPdfClick = shareReport,
-                                onAddTransactionClick = {
-                                    transactionToEdit = null
-                                    showAddSheet = true
-                                },
-                                onTransactionClick = { selectedTransactionForDetail = it },
+                                onAddTransactionClick = guardedAddTx,
+                                onTransactionClick = { selectedTransactionForDetailId = it.id },
                                 driveBackupSettings = driveBackupSettings,
                                 isBackupBusy = backupUiState.isBusy,
                                 onBackupNowClick = triggerHomeBackupNow,
-                                onOpenBackupClick = { currentNavTab = 4 }
+                                onOpenBackupClick = { currentNavTab = 4 },
+                                classTitle = classTitle,
+                                openingSaldo = openingSaldo,
+                                isArchived = isArchived
                             )
                         }
                     }
@@ -1168,7 +1478,7 @@ fun KasHomeScreen(
             lockedUntilMillis = activeLockEnd,
             onDismiss = {
                 showAddSheet = false
-                transactionToEdit = null
+                transactionToEditId = null
             },
             onSaveWithReceipt = { type, title, amount, category, dateMillis, personName, notes, receiptUri ->
                 val resultCallback: (Boolean, String) -> Unit = { _, msg ->
@@ -1177,7 +1487,7 @@ fun KasHomeScreen(
                     }
                 }
                 if (transactionToEdit != null) {
-                    val updated = transactionToEdit!!.copy(
+                    val updated = transactionToEdit.copy(
                         type = type.name,
                         title = title,
                         amount = amount,
@@ -1217,7 +1527,7 @@ fun KasHomeScreen(
                     }
                 }
                 showAddSheet = false
-                transactionToEdit = null
+                transactionToEditId = null
             }
         )
     }
@@ -1247,9 +1557,9 @@ fun KasHomeScreen(
         )
     }
 
-    // Share & PDF Export/Print + Visual Poster Sheet
+    // Share & PDF Export/Print + Visual Poster + Read-Only HTML Sheet
     if (showShareSheet) {
-        val reportText = remember(allTransactions, summary) {
+        val reportText = remember(allTransactions, summary, activeClass, classSettings) {
             viewModel.generateReportText()
         }
         val receiptCount = remember(scopedPdfTransactions) {
@@ -1267,21 +1577,22 @@ fun KasHomeScreen(
             pdfSignatures = pdfSignatures,
             posterPreviewBitmap = posterPreviewBitmap,
             isExportingPoster = isExportingPoster,
-            onScopeChange = { selectedPdfScope = it },
+            isExportingHtml = isExportingHtml,
+            onScopeChange = { setSelectedPdfScope(it) },
             onDismiss = { showShareSheet = false },
             onCopyReport = {
                 copyToClipboard(reportText, "Laporan & daftar pembayar berhasil disalin!")
                 showShareSheet = false
             },
             onShareExternal = {
-                launchExternalShare("Bagikan Laporan Kas Kelas", reportText)
+                launchExternalShare("Bagikan Laporan $classTitle", reportText)
                 showShareSheet = false
             },
             onPrintPdf = printPdfReport,
             onSharePdf = sharePdfReport,
             onSavePdf = {
                 runCatching {
-                    savePdfLauncher.launch(KasPdfExporter.defaultPdfFileName())
+                    savePdfLauncher.launch(KasPdfExporter.defaultPdfFileName(classTitle))
                 }
             },
             onOpenSignatureDialog = { showSignatureDialog = true },
@@ -1290,6 +1601,12 @@ fun KasHomeScreen(
                 runCatching {
                     savePosterLauncher.launch(VisualRecapPosterGenerator.defaultPosterFileName())
                 }
+            },
+            onShareHtmlReport = shareHtmlReport,
+            onSaveHtmlReport = {
+                runCatching {
+                    saveHtmlLauncher.launch(KasReadOnlyHtmlReportExporter.defaultHtmlFileName(classTitle))
+                }
             }
         )
     }
@@ -1297,16 +1614,18 @@ fun KasHomeScreen(
     if (showSignatureDialog) {
         DigitalSignatureDialog(
             initialSignatures = pdfSignatures,
-            initialClassName = reminderSettings.classNameLabel,
-            onSaveClassName = { classLabel ->
-                viewModel.updatePdfSignatures(pdfSignatures, classLabel)
-            },
+            initialClassName = classNameOnly,
+            initialSchoolName = schoolName,
             onDismiss = { showSignatureDialog = false },
             onSaveSignatures = { updatedSigs ->
                 viewModel.updatePdfSignatures(updatedSigs)
                 showSignatureDialog = false
+            },
+            onSaveAllDetails = { updatedSigs, cleanClassName, cleanSchoolName ->
+                viewModel.updatePdfSignatures(updatedSigs, cleanClassName, cleanSchoolName)
+                showSignatureDialog = false
                 scope.launch {
-                    snackbarHostState.showSnackbar("Tanda tangan digital siap disertakan di PDF & Kwitansi!")
+                    snackbarHostState.showSnackbar("Tanda tangan digital & profil kelas siap disertakan di PDF & Kwitansi!")
                 }
             }
         )
@@ -1315,55 +1634,54 @@ fun KasHomeScreen(
     // Transaction Detail Dialog with Soft Delete & Undo Snackbar + Kwitansi
     if (selectedTransactionForDetail != null) {
         TransactionDetailDialog(
-            transaction = selectedTransactionForDetail!!,
-            onDismiss = { selectedTransactionForDetail = null },
-            onOpenReceipt = if (selectedTransactionForDetail!!.isIncome) {
+            transaction = selectedTransactionForDetail,
+            isReadOnly = isArchived,
+            onDismiss = { selectedTransactionForDetailId = null },
+            onOpenReceipt = if (selectedTransactionForDetail.isIncome) {
                 { tx ->
-                    selectedTransactionForDetail = null
+                    selectedTransactionForDetailId = null
                     openReceiptForTx(tx)
                 }
             } else {
                 null
             },
             onEdit = {
-                transactionToEdit = selectedTransactionForDetail
-                selectedTransactionForDetail = null
+                transactionToEditId = selectedTransactionForDetail.id
+                selectedTransactionForDetailId = null
             },
             onDelete = {
                 val toDelete = selectedTransactionForDetail
-                if (toDelete != null) {
-                    val onDeleteDone: (Boolean, String) -> Unit = { ok, msg ->
-                        scope.launch {
-                            if (ok) {
-                                val result = snackbarHostState.showSnackbar(
-                                    message = msg,
-                                    actionLabel = "Batalkan",
-                                    duration = SnackbarDuration.Long
-                                )
-                                if (result == SnackbarResult.ActionPerformed) {
-                                    if (transactionViewModel != null) {
-                                        transactionViewModel.undoLastDelete { restored ->
-                                            scope.launch {
-                                                snackbarHostState.showSnackbar("Transaksi \"${restored.title}\" dipulihkan!")
-                                            }
+                val onDeleteDone: (Boolean, String) -> Unit = { ok, msg ->
+                    scope.launch {
+                        if (ok) {
+                            val result = snackbarHostState.showSnackbar(
+                                message = msg,
+                                actionLabel = "Batalkan",
+                                duration = SnackbarDuration.Long
+                            )
+                            if (result == SnackbarResult.ActionPerformed) {
+                                if (transactionViewModel != null) {
+                                    transactionViewModel.undoLastDelete { restored ->
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar("Transaksi \"${restored.title}\" dipulihkan!")
                                         }
-                                    } else {
-                                        viewModel.undoLastDelete { restored ->
-                                            scope.launch {
-                                                snackbarHostState.showSnackbar("Transaksi \"${restored.title}\" dipulihkan!")
-                                            }
+                                    }
+                                } else {
+                                    viewModel.undoLastDelete { restored ->
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar("Transaksi \"${restored.title}\" dipulihkan!")
                                         }
                                     }
                                 }
-                            } else {
-                                snackbarHostState.showSnackbar(msg)
                             }
+                        } else {
+                            snackbarHostState.showSnackbar(msg)
                         }
                     }
-                    transactionViewModel?.deleteTransaction(toDelete, onResult = onDeleteDone)
-                        ?: viewModel.deleteTransaction(toDelete, onResult = onDeleteDone)
                 }
-                selectedTransactionForDetail = null
+                transactionViewModel?.deleteTransaction(toDelete, onResult = onDeleteDone)
+                    ?: viewModel.deleteTransaction(toDelete, onResult = onDeleteDone)
+                selectedTransactionForDetailId = null
             }
         )
     }
@@ -1372,11 +1690,77 @@ fun KasHomeScreen(
     activeReceiptTx?.let { receiptTx ->
         ReceiptPreviewDialog(
             transaction = receiptTx,
-            classNameLabel = reminderSettings.classNameLabel,
+            classNameLabel = classNameOnly,
             signatures = pdfSignatures,
-            onDismiss = { activeReceiptTx = null },
+            schoolName = schoolName,
+            tahunAjaran = tahunAjaran,
+            onDismiss = {
+                activeReceiptTxId = null
+                cachedReceiptTx = null
+            },
             onShowMessage = { msg ->
                 scope.launch { snackbarHostState.showSnackbar(msg) }
+            }
+        )
+    }
+
+    // Multi-Class & Tahun Ajaran Switcher Bottom Sheet
+    if (showClassSwitcherSheet) {
+        ClassSwitcherSheet(
+            sheetState = classSwitcherSheetState,
+            classes = allClasses,
+            activeClass = activeClass,
+            activeClassSettings = classSettings,
+            activeMemberCount = activeMemberNames.size,
+            projectedClosingBalance = summary.balance,
+            onDismiss = { showClassSwitcherSheet = false },
+            onSelectClass = { targetId ->
+                viewModel.selectActiveClass(targetId)
+            },
+            onCreateClass = { nama, tahun, saldoAwal, school, monthlyTarget ->
+                viewModel.createNewClass(
+                    nama = nama,
+                    tahunAjaran = tahun,
+                    saldoAwal = saldoAwal,
+                    namaSekolah = school,
+                    monthlyTargetAmount = monthlyTarget,
+                    switchToNewClass = true
+                ) { _, msg, _ ->
+                    scope.launch { snackbarHostState.showSnackbar(msg) }
+                }
+            },
+            onUpdateActiveClass = { nama, tahun, saldoAwal, school, monthlyTarget, treasurer, president ->
+                viewModel.updateActiveClassProfile(
+                    nama = nama,
+                    tahunAjaran = tahun,
+                    saldoAwal = saldoAwal,
+                    namaSekolah = school,
+                    monthlyTargetAmount = monthlyTarget,
+                    treasurerNameLabel = treasurer,
+                    presidentNameLabel = president
+                ) { _, msg ->
+                    scope.launch { snackbarHostState.showSnackbar(msg) }
+                }
+            },
+            onArchiveActiveClass = {
+                viewModel.archiveClass { _, msg ->
+                    scope.launch { snackbarHostState.showSnackbar(msg) }
+                }
+            },
+            onUnarchiveActiveClass = {
+                viewModel.unarchiveClass { _, msg ->
+                    scope.launch { snackbarHostState.showSnackbar(msg) }
+                }
+            },
+            onCreateNextYearClass = { newName, newTahunAjaran, archiveSource ->
+                viewModel.createNextYearClassFromExisting(
+                    newName = newName,
+                    newTahunAjaran = newTahunAjaran,
+                    archiveSourceClass = archiveSource,
+                    switchToNewClass = true
+                ) { _, msg, _ ->
+                    scope.launch { snackbarHostState.showSnackbar(msg) }
+                }
             }
         )
     }

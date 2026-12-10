@@ -29,11 +29,12 @@
 -keep class com.example.data.KasDataExporter { *; }
 -keep class com.example.data.KasReceiptExporter { *; }
 
-# Reminder settings, Boot receiver & Update checker models
+# Reminder settings, Boot receiver, Diagnostics & Update checker models
 -keep class com.example.reminder.ReminderSettings { *; }
 -keep class com.example.reminder.UnpaidSummary { *; }
 -keep class com.example.reminder.BootRescheduleReceiver { *; }
 -keep class com.example.update.ReleaseUpdateInfo { *; }
+-keep class com.example.diagnostics.** { *; }
 
 # Jetpack Glance Widgets & ActionCallbacks
 -keep class com.example.widget.** { *; }

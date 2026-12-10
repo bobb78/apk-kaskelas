@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Leaderboard
 import androidx.compose.material.icons.filled.PieChart
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.rounded.Calculate
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Draw
 import androidx.compose.material.icons.rounded.FactCheck
 import androidx.compose.material.icons.rounded.Image
@@ -111,7 +112,12 @@ fun KasReportScreen(
     onOpenOpnameClick: (() -> Unit)? = null,
     onOpenBookCloseClick: (() -> Unit)? = null,
     onShowMessage: (String) -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    activeClassTitle: String = "",
+    schoolName: String = "",
+    openingSaldo: Long = 0L,
+    isReadOnly: Boolean = false,
+    onShareHtmlReport: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
 
@@ -123,6 +129,14 @@ fun KasReportScreen(
     val monthlyPeriodSaldo by viewModel.monthlyPeriodSaldo.collectAsStateWithLifecycle()
     val bookLockState by viewModel.bookLockState.collectAsStateWithLifecycle()
     val cashOpnames by viewModel.cashOpnames.collectAsStateWithLifecycle()
+    val activeClass by viewModel.activeClass.collectAsStateWithLifecycle()
+    val classSettings by viewModel.classSettings.collectAsStateWithLifecycle()
+    val isArchived by viewModel.isActiveClassArchived.collectAsStateWithLifecycle()
+
+    val effectiveClassTitle = activeClassTitle.ifBlank { activeClass?.displayTitle.orEmpty() }
+    val effectiveSchoolName = schoolName.ifBlank { classSettings?.namaSekolah.orEmpty() }
+    val effectiveOpeningSaldo = if (openingSaldo != 0L) openingSaldo else (activeClass?.saldoAwal ?: 0L)
+    val effectiveReadOnly = isReadOnly || isArchived
 
     var selectedChartTab by remember { mutableIntStateOf(0) } // 0: Tren Saldo, 1: Pengeluaran, 2: Pemasukan
     var selectedCategoryDrilldown by remember { mutableStateOf<String?>(null) }
@@ -206,11 +220,16 @@ fun KasReportScreen(
                                 )
                             }
                             Spacer(modifier = Modifier.height(4.dp))
+                            val heroSubtitle = listOfNotNull(
+                                effectiveClassTitle.takeIf { it.isNotBlank() },
+                                effectiveSchoolName.takeIf { it.isNotBlank() },
+                                "Per $todayDateStr"
+                            ).joinToString(" • ")
                             Text(
-                                text = "Analisis tren keuangan per $todayDateStr",
+                                text = heroSubtitle,
                                 fontSize = 11.sp,
                                 color = GeoSoftBlueContainer.copy(alpha = 0.85f),
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -257,7 +276,25 @@ fun KasReportScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    if (effectiveOpeningSaldo != 0L) {
+                        Surface(
+                            color = Color.White.copy(alpha = 0.12f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .padding(bottom = 10.dp)
+                                .testTag("report_opening_saldo_badge")
+                        ) {
+                            Text(
+                                text = "Saldo Awal Tahun/Kelas: ${formatRupiah(effectiveOpeningSaldo)}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = GeoSoftBlueContainer,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
 
                     // 3-Way Summary Metrics Grid
                     Row(
@@ -343,6 +380,7 @@ fun KasReportScreen(
                     ) {
                         FilledTonalButton(
                             onClick = { onOpenSignatureDialog?.invoke() ?: onShareReport?.invoke() },
+                            enabled = !effectiveReadOnly,
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
@@ -435,6 +473,30 @@ fun KasReportScreen(
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = "Ekspor CSV / Excel (.xlsx)",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = { onShareHtmlReport?.invoke() ?: onShareReport?.invoke() },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("report_open_html_button"),
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Description,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Laporan Wali Kelas (.html Baca-Saja)",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -1060,7 +1122,8 @@ fun KasReportScreen(
             matrixSummary = matrixSummary,
             initialKind = ExportDataKind.TRANSACTIONS,
             onDismiss = { showDataExportDialog = false },
-            onShowMessage = onShowMessage
+            onShowMessage = onShowMessage,
+            classTitle = effectiveClassTitle
         )
     }
 }

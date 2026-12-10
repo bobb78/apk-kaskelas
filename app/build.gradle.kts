@@ -13,8 +13,8 @@ android {
     applicationId = "com.aistudio.kaskelas.wpmk"
     minSdk = 24
     targetSdk = 36
-    versionCode = 6
-    versionName = "2.4.0"
+    versionCode = 8
+    versionName = "3.0.1"
     buildConfigField("String", "RELEASE_REPO_SLUG", "\"\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -86,7 +86,7 @@ dependencies {
   implementation(libs.androidx.compose.ui.graphics)
   implementation(libs.androidx.compose.ui.tooling.preview)
   implementation(libs.androidx.core.ktx)
-  // implementation(libs.androidx.datastore.preferences)
+  implementation(libs.androidx.datastore.preferences)
   implementation(libs.androidx.lifecycle.runtime.compose)
   implementation(libs.androidx.lifecycle.runtime.ktx)
   implementation(libs.androidx.lifecycle.viewmodel.compose)

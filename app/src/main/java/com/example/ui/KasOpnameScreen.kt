@@ -89,11 +89,13 @@ fun KasOpnameScreen(
     val summary by viewModel.summary.collectAsStateWithLifecycle()
     val goalsTotal by viewModel.totalGoalsCollected.collectAsStateWithLifecycle()
     val opnames by viewModel.cashOpnames.collectAsStateWithLifecycle()
+    val isArchived by viewModel.isActiveClassArchived.collectAsStateWithLifecycle()
 
     KasOpnameContent(
         cashBalance = summary.balance,
         goalsBalance = goalsTotal,
         opnameHistory = opnames,
+        isReadOnly = isArchived,
         onNavigateBack = onNavigateBack,
         onSaveOpname = { counted, includeGoals, denoms, isManual, notes ->
             viewModel.saveCashOpname(
@@ -128,7 +130,8 @@ fun KasOpnameContent(
         notes: String
     ) -> Unit,
     onCreateAdjustment: (differenceAmount: Long, notes: String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isReadOnly: Boolean = false
 ) {
     var includeGoals by remember { mutableStateOf(true) }
     var isManualMode by remember { mutableStateOf(false) }
@@ -242,6 +245,26 @@ fun KasOpnameContent(
                             color = GeoSoftBlueContainer
                         )
                     }
+                }
+            }
+        }
+
+        if (isReadOnly) {
+            item {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("opname_readonly_banner")
+                ) {
+                    Text(
+                        text = "Mode Arsip (Baca-Saja): Opname kas baru dan transaksi penyesuaian dinonaktifkan.",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(12.dp)
+                    )
                 }
             }
         }
@@ -453,6 +476,7 @@ fun KasOpnameContent(
                     onClick = {
                         onSaveOpname(countedAmount, includeGoals, denominations, isManualMode, notesText)
                     },
+                    enabled = !isReadOnly,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)
@@ -467,6 +491,7 @@ fun KasOpnameContent(
                 if (difference != 0L) {
                     OutlinedButton(
                         onClick = { showAdjustConfirm = true },
+                        enabled = !isReadOnly,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)

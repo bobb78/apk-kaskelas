@@ -80,6 +80,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -95,6 +96,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.example.data.FileSafetyUtils
 import com.example.data.KasCategory
 import com.example.data.KasRepository
 import com.example.data.ReceiptImageStorage
@@ -256,7 +258,8 @@ fun AddTransactionFormContent(
     val scope = rememberCoroutineScope()
     val isEditMode = initialTransaction != null
 
-    var selectedType by remember(initialTransaction) {
+    val initKey = initialTransaction?.id ?: -1L
+    var selectedType by rememberSaveable(initKey) {
         mutableStateOf(
             if (initialTransaction != null) {
                 if (initialTransaction.isIncome) TransactionType.PEMASUKAN else TransactionType.PENGELUARAN
@@ -266,29 +269,29 @@ fun AddTransactionFormContent(
         )
     }
 
-    var amountText by remember(initialTransaction) {
+    var amountText by rememberSaveable(initKey) {
         mutableStateOf(initialTransaction?.amount?.toString() ?: "")
     }
 
-    var titleText by remember(initialTransaction) {
+    var titleText by rememberSaveable(initKey) {
         mutableStateOf(initialTransaction?.title ?: "")
     }
 
-    var personNameText by remember(initialTransaction) {
+    var personNameText by rememberSaveable(initKey) {
         mutableStateOf(initialTransaction?.personName ?: "")
     }
 
-    var notesText by remember(initialTransaction) {
+    var notesText by rememberSaveable(initKey) {
         mutableStateOf(initialTransaction?.notes ?: "")
     }
 
-    var receiptUri by remember(initialTransaction) {
+    var receiptUri by rememberSaveable(initKey) {
         mutableStateOf(initialTransaction?.receiptUri ?: "")
     }
     var receiptPreviewBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var receiptLoadAttempted by remember(receiptUri) { mutableStateOf(false) }
-    var pendingCameraFile by remember { mutableStateOf<File?>(null) }
-    var mediaErrorNote by remember { mutableStateOf<String?>(null) }
+    var pendingCameraFilePath by rememberSaveable(initKey) { mutableStateOf<String?>(null) }
+    var mediaErrorNote by rememberSaveable(initKey) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(receiptUri) {
         receiptLoadAttempted = false
@@ -308,13 +311,16 @@ fun AddTransactionFormContent(
         if (uri != null) {
             mediaErrorNote = null
             scope.launch {
-                val savedPath = withContext(Dispatchers.IO) {
-                    ReceiptImageStorage.saveReceiptFromUri(context, uri)
+                val saveRes = withContext(Dispatchers.IO) {
+                    ReceiptImageStorage.saveReceiptFromUriResult(context, uri)
                 }
-                if (savedPath != null) {
+                saveRes.onSuccess { savedPath ->
                     receiptUri = savedPath
-                } else {
-                    mediaErrorNote = "Gagal memproses foto dari galeri."
+                }.onFailure { err ->
+                    mediaErrorNote = FileSafetyUtils.toFriendlyStorageMessage(
+                        err,
+                        "Gagal memproses foto dari galeri."
+                    )
                 }
             }
         }
@@ -323,23 +329,27 @@ fun AddTransactionFormContent(
     val takePictureLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
     ) { success ->
-        val file = pendingCameraFile
-        pendingCameraFile = null
+        val filePath = pendingCameraFilePath
+        pendingCameraFilePath = null
+        val file = filePath?.let { File(it) }
         if (success && file != null && file.exists()) {
             mediaErrorNote = null
             scope.launch {
-                val savedPath = withContext(Dispatchers.IO) {
-                    ReceiptImageStorage.saveReceiptFromFile(context, file)
-                        .also { file.delete() }
+                val saveRes = withContext(Dispatchers.IO) {
+                    ReceiptImageStorage.saveReceiptFromFileResult(context, file)
+                        .also { runCatching { file.delete() } }
                 }
-                if (savedPath != null) {
+                saveRes.onSuccess { savedPath ->
                     receiptUri = savedPath
-                } else {
-                    mediaErrorNote = "Gagal menyimpan foto struk dari kamera."
+                }.onFailure { err ->
+                    mediaErrorNote = FileSafetyUtils.toFriendlyStorageMessage(
+                        err,
+                        "Gagal menyimpan foto struk dari kamera."
+                    )
                 }
             }
         } else {
-            file?.delete()
+            runCatching { file?.delete() }
         }
     }
 
@@ -347,12 +357,15 @@ fun AddTransactionFormContent(
         runCatching {
             val file = ReceiptImageStorage.createCameraCaptureTempFile(context)
             val uri = ReceiptImageStorage.getCameraCaptureUri(context, file)
-            pendingCameraFile = file
+            pendingCameraFilePath = file.absolutePath
             takePictureLauncher.launch(uri)
-        }.onFailure {
-            pendingCameraFile?.delete()
-            pendingCameraFile = null
-            mediaErrorNote = "Kamera tidak tersedia di perangkat ini."
+        }.onFailure { err ->
+            pendingCameraFilePath?.let { runCatching { File(it).delete() } }
+            pendingCameraFilePath = null
+            mediaErrorNote = FileSafetyUtils.toFriendlyStorageMessage(
+                err,
+                "Kamera tidak tersedia di perangkat ini."
+            )
         }
     }
 
@@ -367,12 +380,12 @@ fun AddTransactionFormContent(
         }
     }
 
-    var selectedDateMillis by remember(initialTransaction) {
+    var selectedDateMillis by rememberSaveable(initKey) {
         mutableLongStateOf(initialTransaction?.dateMillis ?: System.currentTimeMillis())
     }
-    var showDatePickerDialog by remember { mutableStateOf(false) }
+    var showDatePickerDialog by rememberSaveable(initKey) { mutableStateOf(false) }
 
-    var selectedCategory by remember(selectedType, initialTransaction) {
+    var selectedCategory by rememberSaveable(initKey) {
         mutableStateOf(
             if (initialTransaction != null && initialTransaction.type == selectedType.name) {
                 KasCategory.fromString(initialTransaction.category).name
@@ -386,7 +399,7 @@ fun AddTransactionFormContent(
         )
     }
 
-    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var errorMessage by rememberSaveable(initKey) { mutableStateOf<String?>(null) }
 
     val categories = remember(selectedType) {
         KasCategory.entries.filter { it.defaultType == selectedType }

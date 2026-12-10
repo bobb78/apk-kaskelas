@@ -79,7 +79,8 @@ fun TransactionDetailDialog(
     onDismiss: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
-    onOpenReceipt: ((TransactionEntity) -> Unit)? = null
+    onOpenReceipt: ((TransactionEntity) -> Unit)? = null,
+    isReadOnly: Boolean = false
 ) {
     val context = LocalContext.current
     var showDeleteConfirm by remember { mutableStateOf(false) }
@@ -349,8 +350,10 @@ fun TransactionDetailDialog(
                 Spacer(modifier = Modifier.height(24.dp))
 
                 if (isIncome && onOpenReceipt != null) {
+                    val canOpenReceipt = !isReadOnly || transaction.receiptNumber.isNotBlank()
                     OutlinedButton(
                         onClick = { onOpenReceipt(transaction) },
+                        enabled = canOpenReceipt,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
@@ -366,6 +369,8 @@ fun TransactionDetailDialog(
                         Text(
                             text = if (transaction.receiptNumber.isNotBlank()) {
                                 "Kwitansi (${transaction.receiptNumber})"
+                            } else if (isReadOnly) {
+                                "Kwitansi (Mode Arsip)"
                             } else {
                                 "Kwitansi (PNG / PDF A5)"
                             },
@@ -377,6 +382,24 @@ fun TransactionDetailDialog(
                     Spacer(modifier = Modifier.height(10.dp))
                 }
 
+                if (isReadOnly) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 10.dp)
+                            .testTag("detail_readonly_notice")
+                    ) {
+                        Text(
+                            text = "Kelas sedang dalam Mode Arsip (Baca-Saja). Buka kembali arsip kelas jika ingin mengedit atau menghapus.",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+
                 // Action Buttons
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -384,6 +407,7 @@ fun TransactionDetailDialog(
                 ) {
                     OutlinedButton(
                         onClick = { showDeleteConfirm = true },
+                        enabled = !isReadOnly,
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
@@ -398,6 +422,7 @@ fun TransactionDetailDialog(
 
                     Button(
                         onClick = onEdit,
+                        enabled = !isReadOnly,
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)

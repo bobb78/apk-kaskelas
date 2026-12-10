@@ -89,6 +89,9 @@ fun MainDashboardScreen(
     isBackupBusy: Boolean = false,
     onBackupNowClick: () -> Unit = {},
     onOpenBackupClick: () -> Unit = {},
+    classTitle: String = "",
+    openingSaldo: Long = 0L,
+    isArchived: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val summary by transactionViewModel.summary.collectAsStateWithLifecycle()
@@ -127,6 +130,9 @@ fun MainDashboardScreen(
         isBackupBusy = isBackupBusy,
         onBackupNowClick = onBackupNowClick,
         onOpenBackupClick = onOpenBackupClick,
+        classTitle = classTitle,
+        openingSaldo = openingSaldo,
+        isArchived = isArchived,
         modifier = modifier
     )
 }
@@ -157,6 +163,9 @@ fun MainDashboardContent(
     isBackupBusy: Boolean = false,
     onBackupNowClick: () -> Unit = {},
     onOpenBackupClick: () -> Unit = {},
+    classTitle: String = "",
+    openingSaldo: Long = 0L,
+    isArchived: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     LazyColumn(
@@ -169,7 +178,12 @@ fun MainDashboardContent(
     ) {
         // 1. Prominent Modern Blue Total Balance Card at the top
         item {
-            RealtimeBalanceCard(summary = summary)
+            RealtimeBalanceCard(
+                summary = summary,
+                classTitle = classTitle,
+                openingSaldo = openingSaldo,
+                isArchived = isArchived
+            )
         }
 
         if (showQuickActionsAndChart) {
@@ -191,6 +205,7 @@ fun MainDashboardContent(
                 ) {
                     OutlinedCard(
                         onClick = onQuickIuranClick,
+                        enabled = !isArchived,
                         modifier = Modifier
                             .weight(1f)
                             .testTag("quick_iuran_button"),
@@ -228,7 +243,7 @@ fun MainDashboardContent(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "Catat cepat masal",
+                                    text = if (isArchived) "Mode Arsip • Baca-Saja" else "Catat cepat masal",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -681,7 +696,7 @@ fun MainDashboardContent(
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text("Reset Semua Filter")
                             }
-                        } else {
+                        } else if (!isArchived) {
                             Button(
                                 onClick = onAddTransactionClick,
                                 colors = ButtonDefaults.buttonColors(
@@ -694,6 +709,12 @@ fun MainDashboardContent(
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text("Tambah Transaksi Pertama")
                             }
+                        } else {
+                            Text(
+                                text = "Kelas ini dalam Mode Arsip (Baca-Saja).",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }

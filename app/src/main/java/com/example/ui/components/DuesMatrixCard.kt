@@ -94,7 +94,8 @@ fun CrossMonthMatrixCard(
     todayDayKey: String = GuardianPhoneHelper.todayDayKey(),
     onEditWaContact: ((MemberDuesMatrixRow) -> Unit)? = null,
     onBillViaWa: ((MemberDuesMatrixRow) -> Unit)? = null,
-    onBillAllArrears: (() -> Unit)? = null
+    onBillAllArrears: (() -> Unit)? = null,
+    isReadOnly: Boolean = false
 ) {
     val incomeClr = kasIncomeColor()
     val incomeBg = kasIncomeContainer()
@@ -243,6 +244,7 @@ fun CrossMonthMatrixCard(
                                 Switch(
                                     checked = matrixSummary.showWeek5,
                                     onCheckedChange = onToggleWeek5,
+                                    enabled = !isReadOnly,
                                     modifier = Modifier.testTag("matrix_week5_switch")
                                 )
                             }
@@ -273,6 +275,7 @@ fun CrossMonthMatrixCard(
                                         val isHoliday = weekNum in matrixSummary.activeMonthHolidayWeeks
                                         FilterChip(
                                             selected = isHoliday,
+                                            enabled = !isReadOnly,
                                             onClick = {
                                                 onToggleHolidayWeek(matrixSummary.activeMonth, weekNum)
                                             },
@@ -373,7 +376,8 @@ fun CrossMonthMatrixCard(
                             contact = contact,
                             todayDayKey = todayDayKey,
                             onEditWaContact = onEditWaContact?.let { cb -> { cb(row) } },
-                            onBillViaWa = onBillViaWa?.let { cb -> { cb(row) } }
+                            onBillViaWa = onBillViaWa?.let { cb -> { cb(row) } },
+                            isReadOnly = isReadOnly
                         )
                     }
                 }
@@ -447,7 +451,8 @@ private fun SwipeableMemberMatrixRow(
     contact: MemberContactEntity? = null,
     todayDayKey: String = "",
     onEditWaContact: (() -> Unit)? = null,
-    onBillViaWa: (() -> Unit)? = null
+    onBillViaWa: (() -> Unit)? = null,
+    isReadOnly: Boolean = false
 ) {
     val incomeClr = kasIncomeColor()
     val incomeBg = kasIncomeContainer()
@@ -460,7 +465,7 @@ private fun SwipeableMemberMatrixRow(
 
     val dismissState = rememberSwipeToDismissBoxState(
         confirmValueChange = { value ->
-            if (value == SwipeToDismissBoxValue.StartToEnd) {
+            if (!isReadOnly && value == SwipeToDismissBoxValue.StartToEnd) {
                 onSwipePay()
                 false // Keep item visible and bounce cleanly back
             } else {
@@ -471,7 +476,7 @@ private fun SwipeableMemberMatrixRow(
 
     SwipeToDismissBox(
         state = dismissState,
-        enableDismissFromStartToEnd = true,
+        enableDismissFromStartToEnd = !isReadOnly,
         enableDismissFromEndToStart = false,
         modifier = Modifier.testTag("matrix_swipe_row_${row.studentName}"),
         backgroundContent = {
@@ -645,6 +650,7 @@ private fun SwipeableMemberMatrixRow(
                     if (onOpenOptions != null) {
                         IconButton(
                             onClick = onOpenOptions,
+                            enabled = !isReadOnly,
                             modifier = Modifier
                                 .size(36.dp)
                                 .testTag("matrix_options_${row.studentName}")
@@ -727,7 +733,7 @@ private fun SwipeableMemberMatrixRow(
                                 .weight(1f)
                                 .height(48.dp)
                                 .clip(RoundedCornerShape(10.dp))
-                                .clickable(enabled = !isBlockedTap) {
+                                .clickable(enabled = !isBlockedTap && !isReadOnly) {
                                     onTapWeekCell(weekNum)
                                 }
                                 .testTag("matrix_week_${row.studentName}_$weekNum")
@@ -837,7 +843,7 @@ private fun SwipeableMemberMatrixRow(
                                     border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant),
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(8.dp))
-                                        .clickable(onClick = onEditWaContact)
+                                        .clickable(enabled = !isReadOnly, onClick = onEditWaContact)
                                         .testTag("matrix_wa_edit_${row.studentName}")
                                 ) {
                                     Row(

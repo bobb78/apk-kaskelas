@@ -4,11 +4,13 @@ import androidx.annotation.Keep
 import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Entity
+import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
+import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -36,9 +38,19 @@ enum class AuditAction(val label: String) {
 @Keep
 @Entity(
     tableName = "audit_log",
+    foreignKeys = [
+        ForeignKey(
+            entity = KelasEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["kelasId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
     indices = [
         Index(value = ["uuid"], unique = true),
-        Index(value = ["timestampMillis"])
+        Index(value = ["timestampMillis"]),
+        Index(value = ["kelasId"]),
+        Index(value = ["kelasId", "timestampMillis"])
     ]
 )
 data class AuditLogEntity(
@@ -47,13 +59,15 @@ data class AuditLogEntity(
     @ColumnInfo(defaultValue = "''")
     val uuid: String = UUID.randomUUID().toString(),
     val timestampMillis: Long = System.currentTimeMillis(),
-    val entityType: String, // e.g. "TRANSAKSI", "TARGET_DANA", "SETORAN_TARGET", "OPNAME", "TUTUP_BUKU", "MATRIKS", "ANGGOTA", "BACKUP"
+    val entityType: String, // e.g. "TRANSAKSI", "TARGET_DANA", "SETORAN_TARGET", "OPNAME", "TUTUP_BUKU", "MATRIKS", "ANGGOTA", "BACKUP", "KELAS"
     val entityUuid: String = "",
     val action: String, // AuditAction.name
     val summary: String = "",
     val beforeJson: String = "",
     val afterJson: String = "",
-    val reason: String = ""
+    val reason: String = "",
+    @ColumnInfo(defaultValue = "1")
+    val kelasId: Long = 1L
 ) {
     val actionEnum: AuditAction
         get() = AuditAction.fromString(action)
@@ -66,17 +80,38 @@ data class AuditLogEntity(
 @Dao
 interface AuditLogDao {
 
+    @Query("INSERT OR IGNORE INTO kelas (id, uuid, nama, tahunAjaran, saldoAwal, archivedAt, createdAtMillis, updatedAtMillis) SELECT :kelasId, 'default-kelas-uuid-' || :kelasId, 'Kas Kelas', '2025/2026', 0, NULL, 0, 0 WHERE NOT EXISTS (SELECT 1 FROM kelas WHERE id = :kelasId)")
+    suspend fun ensureClassExistsInternal(kelasId: Long = 1L)
+
     @Query("SELECT * FROM audit_log ORDER BY timestampMillis DESC, id DESC")
     fun getAllLogs(): Flow<List<AuditLogEntity>>
+
+    @Query("SELECT * FROM audit_log WHERE kelasId = :kelasId ORDER BY timestampMillis DESC, id DESC")
+    fun getAllLogsForClass(kelasId: Long): Flow<List<AuditLogEntity>>
 
     @Query("SELECT * FROM audit_log ORDER BY timestampMillis DESC, id DESC")
     suspend fun getAllLogsSync(): List<AuditLogEntity>
 
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
-    suspend fun insertLog(log: AuditLogEntity): Long
+    @Query("SELECT * FROM audit_log WHERE kelasId = :kelasId ORDER BY timestampMillis DESC, id DESC")
+    suspend fun getAllLogsForClassSync(kelasId: Long): List<AuditLogEntity>
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
-    suspend fun insertLogs(logs: List<AuditLogEntity>)
+    suspend fun insertLogRaw(log: AuditLogEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertLogsRaw(logs: List<AuditLogEntity>)
+
+    @Transaction
+    suspend fun insertLog(log: AuditLogEntity): Long {
+        ensureClassExistsInternal(log.kelasId)
+        return insertLogRaw(log)
+    }
+
+    @Transaction
+    suspend fun insertLogs(logs: List<AuditLogEntity>) {
+        logs.map { it.kelasId }.distinct().forEach { ensureClassExistsInternal(it) }
+        insertLogsRaw(logs)
+    }
 }
 
 object AuditSnapshotCodec {

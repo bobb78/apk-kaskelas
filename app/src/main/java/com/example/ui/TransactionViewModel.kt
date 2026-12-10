@@ -4,13 +4,16 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.backup.DriveBackupManager
+import com.example.data.ActiveClassStore
 import com.example.data.BookLockEntity
 import com.example.data.KasCategory
 import com.example.data.KasDatabase
 import com.example.data.KasRepository
+import com.example.data.KelasEntity
 import com.example.data.RepoActionResult
 import com.example.data.TransactionEntity
 import com.example.data.TransactionType
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -18,6 +21,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -35,6 +40,7 @@ data class TransactionDashboardUiState(
  * ViewModel responsible for managing the state of the Room-backed transaction list
  * and exposing the real-time total balance calculation for the main dashboard.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class TransactionViewModel(
     application: Application,
     private val repository: KasRepository
@@ -54,31 +60,56 @@ class TransactionViewModel(
     private val _actionFeedback = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val actionFeedback: SharedFlow<String> = _actionFeedback.asSharedFlow()
 
-    val bookLockState: StateFlow<BookLockEntity?> = repository.bookLockState
+    val activeClassId: StateFlow<Long> = (
+        if (repository.hasMultiClassDao()) ActiveClassStore.observeActiveClassId(application) else flowOf(1L)
+        ).stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = 1L
+        )
+
+    val activeClass: StateFlow<KelasEntity?> = activeClassId
+        .flatMapLatest { id -> repository.observeClassById(id) }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.Eagerly,
             initialValue = null
         )
 
-    val transactions: StateFlow<List<TransactionEntity>> = repository.allTransactions
-        .map { list ->
+    val bookLockState: StateFlow<BookLockEntity?> = (
+        if (repository.hasMultiClassDao()) {
+            activeClassId.flatMapLatest { id -> repository.observeBookLockForClass(id) }
+        } else {
+            repository.bookLockState
+        }
+        ).stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = null
+        )
+
+    val transactions: StateFlow<List<TransactionEntity>> = (
+        if (repository.hasMultiClassDao()) {
+            activeClassId.flatMapLatest { id -> repository.observeTransactionsForClass(id) }
+        } else {
+            repository.allTransactions
+        }
+        ).map { list ->
             _hasLoadedFromRoom.value = true
             list
-        }
-        .stateIn(
+        }.stateIn(
             scope = viewModelScope,
             started = SharingStarted.Eagerly,
             initialValue = emptyList()
         )
 
-    val summary: StateFlow<KasSummary> = transactions
-        .map { computeSummary(it) }
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.Eagerly,
-            initialValue = KasSummary()
-        )
+    val summary: StateFlow<KasSummary> = combine(transactions, activeClass) { txList, cls ->
+        computeSummary(txList, cls?.saldoAwal ?: 0L)
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = KasSummary()
+    )
 
     val totalBalance: StateFlow<Long> = summary
         .map { it.balance }
@@ -260,7 +291,8 @@ class TransactionViewModel(
                 dateMillis = dateMillis,
                 personName = personName.trim(),
                 notes = notes.trim(),
-                receiptUri = receiptUri
+                receiptUri = receiptUri,
+                kelasId = activeClassId.value
             )
             when (val res = repository.insertTransactionSafely(entity)) {
                 is RepoActionResult.Success -> {
@@ -341,25 +373,14 @@ class TransactionViewModel(
         }
     }
 
-    fun calculateTotalBalance(txList: List<TransactionEntity>): Long {
-        return computeSummary(txList).balance
+    fun calculateTotalBalance(txList: List<TransactionEntity>, openingSaldo: Long = 0L): Long {
+        return computeSummary(txList, openingSaldo).balance
     }
 
-    fun computeSummary(txList: List<TransactionEntity>): KasSummary {
-        var income = 0L
-        var expense = 0L
-        for (tx in txList) {
-            if (tx.isIncome) {
-                income += tx.amount
-            } else {
-                expense += tx.amount
-            }
-        }
-        return KasSummary(
-            totalIncome = income,
-            totalExpense = expense,
-            balance = income - expense,
-            totalCount = txList.size
+    fun computeSummary(txList: List<TransactionEntity>, openingSaldo: Long = 0L): KasSummary {
+        return com.example.data.KasDomainCalculator.computeSummary(
+            transactions = txList,
+            openingSaldo = openingSaldo
         )
     }
 }

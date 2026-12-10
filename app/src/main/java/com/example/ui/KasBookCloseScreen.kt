@@ -83,10 +83,13 @@ fun KasBookCloseScreen(
     val lockState by viewModel.bookLockState.collectAsStateWithLifecycle()
     val allTransactions by viewModel.allTransactions.collectAsStateWithLifecycle()
     val opnames by viewModel.cashOpnames.collectAsStateWithLifecycle()
+    val activeClass by viewModel.activeClass.collectAsStateWithLifecycle()
+    val isArchived by viewModel.isActiveClassArchived.collectAsStateWithLifecycle()
 
     var selectedMonth by remember { mutableStateOf(YearMonthKey.fromMillis(System.currentTimeMillis())) }
-    val periodSaldo = remember(allTransactions, selectedMonth) {
-        viewModel.computeMonthlyPeriodSaldo(allTransactions, selectedMonth)
+    val openingSaldo = activeClass?.saldoAwal ?: 0L
+    val periodSaldo = remember(allTransactions, selectedMonth, openingSaldo) {
+        viewModel.computeMonthlyPeriodSaldo(allTransactions, selectedMonth, openingSaldo)
     }
 
     KasBookCloseContent(
@@ -94,6 +97,7 @@ fun KasBookCloseScreen(
         periodSaldo = periodSaldo,
         lockState = lockState,
         latestOpname = opnames.firstOrNull(),
+        isReadOnly = isArchived,
         onShiftMonth = { delta -> selectedMonth = selectedMonth.plusMonths(delta) },
         onNavigateBack = onNavigateBack,
         onLockBook = { reason ->
@@ -116,7 +120,8 @@ fun KasBookCloseContent(
     onNavigateBack: () -> Unit,
     onLockBook: (reason: String) -> Unit,
     onUnlockBook: (reason: String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isReadOnly: Boolean = false
 ) {
     var lockNote by remember { mutableStateOf("") }
     var showLockConfirm by remember { mutableStateOf(false) }
@@ -273,6 +278,26 @@ fun KasBookCloseContent(
             }
         }
 
+        if (isReadOnly) {
+            item {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("book_close_readonly_banner")
+                ) {
+                    Text(
+                        text = "Mode Arsip (Baca-Saja): Penguncian dan pembukaan kunci periode dinonaktifkan.",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
+        }
+
         item {
             Surface(
                 color = if (isLocked) kasExpenseContainer() else kasIncomeContainer(),
@@ -309,6 +334,7 @@ fun KasBookCloseContent(
                     if (isLocked) {
                         OutlinedButton(
                             onClick = { showUnlockDialog = true },
+                            enabled = !isReadOnly,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(46.dp)
@@ -418,6 +444,7 @@ fun KasBookCloseContent(
 
                     Button(
                         onClick = { showLockConfirm = true },
+                        enabled = !isReadOnly,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)

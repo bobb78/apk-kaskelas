@@ -3,15 +3,22 @@ package com.example.data
 import androidx.annotation.Keep
 import androidx.room.ColumnInfo
 import androidx.room.Entity
+import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
-import java.text.NumberFormat
+import java.math.BigInteger
+import java.text.DecimalFormat
+import java.text.DecimalFormatSymbols
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
 private val INDONESIAN_LOCALE: Locale = Locale.forLanguageTag("id-ID")
+private val RUPIAH_DECIMAL_SYMBOLS: DecimalFormatSymbols = DecimalFormatSymbols(Locale.US).apply {
+    groupingSeparator = '.'
+    decimalSeparator = ','
+}
 
 @Keep
 enum class TransactionType(val displayName: String) {
@@ -72,7 +79,19 @@ enum class KasCategory(val displayName: String, val iconName: String, val defaul
 @Keep
 @Entity(
     tableName = "transactions",
-    indices = [Index(value = ["uuid"], unique = true)]
+    foreignKeys = [
+        ForeignKey(
+            entity = KelasEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["kelasId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["uuid"], unique = true),
+        Index(value = ["kelasId"]),
+        Index(value = ["kelasId", "deletedAt", "dateMillis"])
+    ]
 )
 data class TransactionEntity(
     @PrimaryKey(autoGenerate = true)
@@ -90,7 +109,9 @@ data class TransactionEntity(
     @ColumnInfo(defaultValue = "NULL")
     val deletedAt: Long? = null,
     @ColumnInfo(defaultValue = "''")
-    val receiptNumber: String = ""
+    val receiptNumber: String = "",
+    @ColumnInfo(defaultValue = "1")
+    val kelasId: Long = 1L
 ) {
     val isIncome: Boolean
         get() = type.equals(TransactionType.PEMASUKAN.name, ignoreCase = true)
@@ -127,36 +148,45 @@ data class TransactionEntity(
 }
 
 fun formatRupiah(amount: Long): String {
-    val formatter = NumberFormat.getCurrencyInstance(INDONESIAN_LOCALE)
-    formatter.maximumFractionDigits = 0
-    return formatter.format(amount).replace("Rp", "Rp ")
+    val decimalFormat = DecimalFormat("#,##0", RUPIAH_DECIMAL_SYMBOLS)
+    val formattedNumber = if (amount == Long.MIN_VALUE) {
+        decimalFormat.format(BigInteger.valueOf(amount).abs())
+    } else {
+        val absVal = if (amount < 0L) -amount else amount
+        decimalFormat.format(absVal)
+    }
+    return if (amount < 0L) "-Rp $formattedNumber" else "Rp $formattedNumber"
 }
 
 fun formatRupiahCompact(amount: Long): String {
-    val sign = if (amount < 0) "-" else ""
-    val abs = kotlin.math.abs(amount)
+    val sign = if (amount < 0L) "-" else ""
+    val abs = if (amount == Long.MIN_VALUE) Long.MAX_VALUE else if (amount < 0L) -amount else amount
     return when {
         abs >= 1_000_000_000L -> {
-            val value = abs / 1_000_000_000.0
-            "${sign}Rp ${String.format(INDONESIAN_LOCALE, "%.1f", value)}M"
+            val tenths = (abs + 50_000_000L) / 100_000_000L
+            val whole = tenths / 10L
+            val frac = tenths % 10L
+            "${sign}Rp $whole,${frac}M"
         }
         abs >= 1_000_000L -> {
-            val value = abs / 1_000_000.0
-            val formatted = if (abs % 1_000_000L == 0L) {
-                "${abs / 1_000_000L}"
+            if (abs % 1_000_000L == 0L) {
+                "${sign}Rp ${abs / 1_000_000L}jt"
             } else {
-                String.format(INDONESIAN_LOCALE, "%.1f", value)
+                val tenths = (abs + 50_000L) / 100_000L
+                val whole = tenths / 10L
+                val frac = tenths % 10L
+                "${sign}Rp $whole,${frac}jt"
             }
-            "${sign}Rp ${formatted}jt"
         }
         abs >= 1_000L -> {
-            val value = abs / 1_000.0
-            val formatted = if (abs % 1_000L == 0L) {
-                "${abs / 1_000L}"
+            if (abs % 1_000L == 0L) {
+                "${sign}Rp ${abs / 1_000L}rb"
             } else {
-                String.format(INDONESIAN_LOCALE, "%.1f", value)
+                val tenths = (abs + 50L) / 100L
+                val whole = tenths / 10L
+                val frac = tenths % 10L
+                "${sign}Rp $whole,${frac}rb"
             }
-            "${sign}Rp ${formatted}rb"
         }
         else -> "${sign}Rp $abs"
     }

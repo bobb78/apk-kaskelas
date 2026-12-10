@@ -91,6 +91,8 @@ fun KasHistoryScreen(
     trashedCount: Int = 0,
     onOpenTrashClick: (() -> Unit)? = null,
     onShowMessage: (String) -> Unit = {},
+    activeClassTitle: String = "",
+    isReadOnly: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val allTransactions by (transactionViewModel?.transactions ?: kasViewModel!!.allTransactions)
@@ -106,19 +108,12 @@ fun KasHistoryScreen(
     val vmTrashedList = kasViewModel?.trashedTransactions?.collectAsStateWithLifecycle()?.value
     val effectiveTrashedCount = vmTrashedList?.size ?: trashedCount
     val matrixSummary = kasViewModel?.crossMonthDuesSummary?.collectAsStateWithLifecycle()?.value
+    val vmActiveClass = kasViewModel?.activeClass?.collectAsStateWithLifecycle()?.value
+    val effectiveClassTitle = activeClassTitle.ifBlank { vmActiveClass?.displayTitle.orEmpty() }
+    val effectiveReadOnly = isReadOnly || (vmActiveClass?.isArchived == true)
 
     val filteredSummary = remember(filteredTransactions) {
-        var income = 0L
-        var expense = 0L
-        for (tx in filteredTransactions) {
-            if (tx.isIncome) income += tx.amount else expense += tx.amount
-        }
-        KasSummary(
-            totalIncome = income,
-            totalExpense = expense,
-            balance = income - expense,
-            totalCount = filteredTransactions.size
-        )
+        com.example.data.KasDomainCalculator.computeSummary(filteredTransactions)
     }
 
     KasHistoryContent(
@@ -146,6 +141,8 @@ fun KasHistoryScreen(
         onOpenTrashClick = onOpenTrashClick,
         matrixSummary = matrixSummary,
         onShowMessage = onShowMessage,
+        activeClassTitle = effectiveClassTitle,
+        isReadOnly = effectiveReadOnly,
         modifier = modifier
     )
 }
@@ -168,6 +165,8 @@ fun KasHistoryContent(
     onOpenTrashClick: (() -> Unit)? = null,
     matrixSummary: CrossMonthDuesSummary? = null,
     onShowMessage: (String) -> Unit = {},
+    activeClassTitle: String = "",
+    isReadOnly: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     var showExportDialog by remember { mutableStateOf(false) }
@@ -632,7 +631,7 @@ fun KasHistoryContent(
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text("Tampilkan Semua Kategori")
                             }
-                        } else {
+                        } else if (!isReadOnly) {
                             Button(
                                 onClick = onAddTransactionClick,
                                 colors = ButtonDefaults.buttonColors(
@@ -707,7 +706,8 @@ fun KasHistoryContent(
             matrixSummary = matrixSummary,
             initialKind = ExportDataKind.TRANSACTIONS,
             onDismiss = { showExportDialog = false },
-            onShowMessage = onShowMessage
+            onShowMessage = onShowMessage,
+            classTitle = activeClassTitle
         )
     }
 }
@@ -758,27 +758,40 @@ private fun groupTransactionsByDateHeader(transactions: List<TransactionEntity>)
     if (transactions.isEmpty()) return emptyList()
 
     val idLocale = Locale.forLanguageTag("id-ID")
-    val keyFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
     val fullFmt = SimpleDateFormat("dd MMMM yyyy", idLocale)
+    val cal = Calendar.getInstance()
 
-    val todayKey = keyFmt.format(Date())
-    val yesterdayCal = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -1) }
-    val yesterdayKey = keyFmt.format(yesterdayCal.time)
+    fun dayKeyOf(millis: Long): Int {
+        cal.timeInMillis = millis
+        return cal.get(Calendar.YEAR) * 10000 +
+            (cal.get(Calendar.MONTH) + 1) * 100 +
+            cal.get(Calendar.DAY_OF_MONTH)
+    }
 
-    return transactions
-        .sortedByDescending { it.dateMillis }
-        .groupBy { keyFmt.format(Date(it.dateMillis)) }
-        .map { (dateKey, dayItems) ->
-            val formattedDate = fullFmt.format(Date(dayItems.first().dateMillis))
-            val label = when (dateKey) {
-                todayKey -> "Hari Ini • $formattedDate"
-                yesterdayKey -> "Kemarin • $formattedDate"
-                else -> formattedDate
-            }
-            DateTransactionGroup(
-                dateKey = dateKey,
-                label = label,
-                items = dayItems
-            )
+    val todayKey = dayKeyOf(System.currentTimeMillis())
+    cal.add(Calendar.DAY_OF_YEAR, -1)
+    val yesterdayKey = cal.get(Calendar.YEAR) * 10000 +
+        (cal.get(Calendar.MONTH) + 1) * 100 +
+        cal.get(Calendar.DAY_OF_MONTH)
+
+    val sorted = transactions.sortedByDescending { it.dateMillis }
+    val grouped = LinkedHashMap<Int, MutableList<TransactionEntity>>()
+    for (tx in sorted) {
+        val key = dayKeyOf(tx.dateMillis)
+        grouped.getOrPut(key) { mutableListOf() }.add(tx)
+    }
+
+    return grouped.map { (dayKey, dayItems) ->
+        val formattedDate = fullFmt.format(Date(dayItems.first().dateMillis))
+        val label = when (dayKey) {
+            todayKey -> "Hari Ini • $formattedDate"
+            yesterdayKey -> "Kemarin • $formattedDate"
+            else -> formattedDate
         }
+        DateTransactionGroup(
+            dateKey = dayKey.toString(),
+            label = label,
+            items = dayItems
+        )
+    }
 }

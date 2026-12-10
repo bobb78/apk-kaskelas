@@ -34,7 +34,18 @@ enum class GoalPresetCategory(val key: String, val label: String) {
 @Keep
 @Entity(
     tableName = "goals",
-    indices = [Index(value = ["uuid"], unique = true)]
+    foreignKeys = [
+        ForeignKey(
+            entity = KelasEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["kelasId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["uuid"], unique = true),
+        Index(value = ["kelasId"])
+    ]
 )
 data class GoalEntity(
     @PrimaryKey(autoGenerate = true)
@@ -49,7 +60,9 @@ data class GoalEntity(
     val notes: String = "",
     val isCompleted: Boolean = false,
     @ColumnInfo(defaultValue = "''")
-    val uuid: String = UUID.randomUUID().toString()
+    val uuid: String = UUID.randomUUID().toString(),
+    @ColumnInfo(defaultValue = "1")
+    val kelasId: Long = 1L
 ) {
     val progressFraction: Float
         get() = if (targetAmount > 0L) {
@@ -59,12 +72,10 @@ data class GoalEntity(
         }
 
     val percentInt: Int
-        get() = if (targetAmount > 0L) {
-            ((currentAmount.toDouble() / targetAmount.toDouble()) * 100.0)
-                .toInt()
-                .coerceIn(0, 100)
-        } else {
-            0
+        get() = when {
+            targetAmount <= 0L || currentAmount <= 0L -> 0
+            currentAmount >= targetAmount -> 100
+            else -> ((currentAmount * 100L) / targetAmount).toInt().coerceIn(0, 100)
         }
 
     val remainingAmount: Long
@@ -85,11 +96,18 @@ data class GoalEntity(
             parentColumns = ["id"],
             childColumns = ["goalId"],
             onDelete = ForeignKey.CASCADE
+        ),
+        ForeignKey(
+            entity = KelasEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["kelasId"],
+            onDelete = ForeignKey.CASCADE
         )
     ],
     indices = [
         Index(value = ["goalId"]),
-        Index(value = ["uuid"], unique = true)
+        Index(value = ["uuid"], unique = true),
+        Index(value = ["kelasId"])
     ]
 )
 data class GoalContributionEntity(
@@ -102,7 +120,9 @@ data class GoalContributionEntity(
     val dateMillis: Long = System.currentTimeMillis(),
     val notes: String = "",
     @ColumnInfo(defaultValue = "''")
-    val uuid: String = UUID.randomUUID().toString()
+    val uuid: String = UUID.randomUUID().toString(),
+    @ColumnInfo(defaultValue = "1")
+    val kelasId: Long = 1L
 ) {
     val shortDateFormatted: String
         get() = SimpleDateFormat("dd MMM yyyy", GOAL_ID_LOCALE).format(Date(dateMillis))

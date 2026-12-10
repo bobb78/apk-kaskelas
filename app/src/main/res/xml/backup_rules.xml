@@ -6,9 +6,9 @@
    See https://developer.android.com/about/versions/12/backup-restore
 -->
 <full-backup-content>
-    <include domain="database" path="kas_kelas_clean_db" />
-    <include domain="sharedpref" path="kas_reminder_prefs.xml" />
-    <include domain="sharedpref" path="kas_student_roster.xml" />
-    <include domain="sharedpref" path="kas_theme_prefs.xml" />
-    <include domain="sharedpref" path="kas_drive_backup_prefs.xml" />
+    <!-- Auto Backup dinonaktifkan: mencegah restore DB berskema lebih baru ke APK lama
+         atau restore DB tanpa foto nota/tanda tangan. Gunakan Backup .zip terenkripsi. -->
+    <exclude domain="database" path="." />
+    <exclude domain="file" path="." />
+    <exclude domain="sharedpref" path="." />
 </full-backup-content>

@@ -4,18 +4,16 @@
    for details.
 -->
 <data-extraction-rules>
+    <!-- Auto Backup & Device Transfer untuk data sensitif/DB dinonaktifkan agar tidak terjadi
+         ketidakcocokan skema DB atau DB tanpa file foto nota. Gunakan Backup .zip terenkripsi. -->
     <cloud-backup>
-        <include domain="database" path="kas_kelas_clean_db" />
-        <include domain="sharedpref" path="kas_reminder_prefs.xml" />
-        <include domain="sharedpref" path="kas_student_roster.xml" />
-        <include domain="sharedpref" path="kas_theme_prefs.xml" />
-        <include domain="sharedpref" path="kas_drive_backup_prefs.xml" />
+        <exclude domain="database" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="sharedpref" path="." />
     </cloud-backup>
     <device-transfer>
-        <include domain="database" path="kas_kelas_clean_db" />
-        <include domain="sharedpref" path="kas_reminder_prefs.xml" />
-        <include domain="sharedpref" path="kas_student_roster.xml" />
-        <include domain="sharedpref" path="kas_theme_prefs.xml" />
-        <include domain="sharedpref" path="kas_drive_backup_prefs.xml" />
+        <exclude domain="database" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="sharedpref" path="." />
     </device-transfer>
 </data-extraction-rules>

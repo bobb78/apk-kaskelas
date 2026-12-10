@@ -19,6 +19,7 @@ import android.print.PrintAttributes
 import android.print.PrintDocumentAdapter
 import android.print.PrintDocumentInfo
 import android.print.PrintManager
+import com.example.diagnostics.LocalDiagnosticsLogger
 import com.example.ui.KasSummary
 import com.example.ui.KasViewModel.PaidPayerSummary
 import java.io.File
@@ -54,9 +55,14 @@ object KasPdfExporter {
 
     private val idLocale: Locale = Locale.forLanguageTag("id-ID")
 
-    fun defaultPdfFileName(): String {
+    fun defaultPdfFileName(classTitle: String = "Kas Kelas"): String {
+        val safeClass = classTitle.trim()
+            .replace(Regex("[^A-Za-z0-9]+"), "_")
+            .trim('_')
+            .take(24)
+            .ifBlank { "Kas_Kelas" }
         val sdf = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US)
-        return "Laporan_Kas_Kelas_${sdf.format(Date())}.pdf"
+        return "Laporan_${safeClass}_${sdf.format(Date())}.pdf"
     }
 
     fun exportToCacheFile(
@@ -67,7 +73,10 @@ object KasPdfExporter {
         unpaidMembers: List<String> = emptyList(),
         periodLabel: String = "Semua Transaksi",
         signatures: PdfSignatureData = PdfSignatureData(),
-        periodSaldo: MonthlyPeriodSaldo? = null
+        periodSaldo: MonthlyPeriodSaldo? = null,
+        classTitle: String = "Kas Kelas",
+        schoolName: String = "",
+        openingSaldo: Long = 0L
     ): File {
         val exportDir = File(context.cacheDir, "exports").apply {
             if (!exists()) mkdirs()
@@ -77,19 +86,27 @@ object KasPdfExporter {
                 oldFile.delete()
             }
         }
-        val outFile = File(exportDir, defaultPdfFileName())
-        FileOutputStream(outFile).use { fos ->
-            writePdfToOutputStream(
-                outputStream = fos,
-                summary = summary,
-                transactions = transactions,
-                paidPayers = paidPayers,
-                unpaidMembers = unpaidMembers,
-                periodLabel = periodLabel,
-                signatures = signatures,
-                receiptBitmapLoader = { uri -> ReceiptImageStorage.loadBitmap(context, uri, 960) },
-                periodSaldo = periodSaldo
-            )
+        val outFile = File(exportDir, defaultPdfFileName(classTitle))
+        try {
+            FileSafetyUtils.writeAtomic(outFile) { fos ->
+                writePdfToOutputStream(
+                    outputStream = fos,
+                    summary = summary,
+                    transactions = transactions,
+                    paidPayers = paidPayers,
+                    unpaidMembers = unpaidMembers,
+                    periodLabel = periodLabel,
+                    signatures = signatures,
+                    receiptBitmapLoader = { uri -> ReceiptImageStorage.loadBitmap(context, uri, 960) },
+                    periodSaldo = periodSaldo,
+                    classTitle = classTitle,
+                    schoolName = schoolName,
+                    openingSaldo = openingSaldo
+                )
+            }
+        } catch (t: Throwable) {
+            LocalDiagnosticsLogger.logError(context, "PdfExporter", "Gagal mengekspor PDF laporan", t)
+            throw t
         }
         return outFile
     }
@@ -102,12 +119,15 @@ object KasPdfExporter {
         unpaidMembers: List<String> = emptyList(),
         periodLabel: String = "Semua Transaksi",
         signatures: PdfSignatureData = PdfSignatureData(),
-        periodSaldo: MonthlyPeriodSaldo? = null
+        periodSaldo: MonthlyPeriodSaldo? = null,
+        classTitle: String = "Kas Kelas",
+        schoolName: String = "",
+        openingSaldo: Long = 0L
     ): Boolean {
         val printManager = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager
             ?: return false
 
-        val jobName = "Laporan_Kas_Kelas_${SimpleDateFormat("ddMMyyyy", Locale.US).format(Date())}"
+        val jobName = "Laporan_${classTitle.replace(Regex("[^A-Za-z0-9]+"), "_").take(20)}_${SimpleDateFormat("ddMMyyyy", Locale.US).format(Date())}"
         val adapter = object : PrintDocumentAdapter() {
             override fun onLayout(
                 oldAttributes: PrintAttributes?,
@@ -120,7 +140,7 @@ object KasPdfExporter {
                     callback?.onLayoutCancelled()
                     return
                 }
-                val info = PrintDocumentInfo.Builder(defaultPdfFileName())
+                val info = PrintDocumentInfo.Builder(defaultPdfFileName(classTitle))
                     .setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT)
                     .setPageCount(PrintDocumentInfo.PAGE_COUNT_UNKNOWN)
                     .build()
@@ -152,7 +172,10 @@ object KasPdfExporter {
                             periodLabel = periodLabel,
                             signatures = signatures,
                             receiptBitmapLoader = { uri -> ReceiptImageStorage.loadBitmap(context, uri, 960) },
-                            periodSaldo = periodSaldo
+                            periodSaldo = periodSaldo,
+                            classTitle = classTitle,
+                            schoolName = schoolName,
+                            openingSaldo = openingSaldo
                         )
                     }
                     callback?.onWriteFinished(arrayOf(PageRange.ALL_PAGES))
@@ -179,7 +202,10 @@ object KasPdfExporter {
         periodLabel: String = "Semua Transaksi",
         signatures: PdfSignatureData = PdfSignatureData(),
         receiptBitmapLoader: ((String) -> Bitmap?)? = null,
-        periodSaldo: MonthlyPeriodSaldo? = null
+        periodSaldo: MonthlyPeriodSaldo? = null,
+        classTitle: String = "Kas Kelas",
+        schoolName: String = "",
+        openingSaldo: Long = 0L
     ) {
         val pdfDocument = PdfDocument()
         try {
@@ -253,11 +279,18 @@ object KasPdfExporter {
             canvas.drawRect(0f, 0f, PAGE_WIDTH.toFloat(), PAGE_HEIGHT.toFloat(), pageBgPaint)
             var y = 32f
 
+            val cleanClassTitle = classTitle.trim().ifBlank { "Kas Kelas" }
+            val cleanSchool = schoolName.trim()
+
             fun drawFooter(c: Canvas, pageNum: Int) {
                 val footerY = PAGE_HEIGHT - 22f
                 c.drawLine(MARGIN_H, footerY - 12f, PAGE_WIDTH - MARGIN_H, footerY - 12f, strokePaint)
                 c.drawText(
-                    "Laporan Kas Kelas ($periodLabel) • Dicetak pada $printedAt",
+                    truncateText(
+                        "Laporan $cleanClassTitle ($periodLabel) • Dicetak pada $printedAt",
+                        mutedSmallPaint,
+                        CONTENT_WIDTH - 80f
+                    ),
                     MARGIN_H,
                     footerY,
                     mutedSmallPaint
@@ -300,8 +333,13 @@ object KasPdfExporter {
                 )
             }
             canvas.drawRoundRect(bannerRect, 14f, 14f, bannerPaint)
-            canvas.drawText("LAPORAN KEUANGAN KAS KELAS", MARGIN_H + 18f, y + 29f, titlePaint)
-            canvas.drawText("Cakupan: $periodLabel • Dicetak $printedAt", MARGIN_H + 18f, y + 51f, subtitlePaint)
+            val heroTitle = "LAPORAN ${cleanClassTitle.uppercase(idLocale)}"
+            canvas.drawText(truncateText(heroTitle, titlePaint, CONTENT_WIDTH - 36f), MARGIN_H + 18f, y + 29f, titlePaint)
+            val subLine = buildString {
+                if (cleanSchool.isNotBlank()) append("$cleanSchool • ")
+                append("Cakupan: $periodLabel • Dicetak $printedAt")
+            }
+            canvas.drawText(truncateText(subLine, subtitlePaint, CONTENT_WIDTH - 36f), MARGIN_H + 18f, y + 51f, subtitlePaint)
             y += 88f
 
             // 2. Financial Summary Cards (3 Columns)
@@ -346,14 +384,20 @@ object KasPdfExporter {
             )
             y += cardH + 14f
 
-            if (periodSaldo != null) {
+            if (periodSaldo != null || openingSaldo != 0L) {
                 val periodStrip = RectF(MARGIN_H, y, PAGE_WIDTH - MARGIN_H, y + 34f)
                 fillPaint.color = zebraBg
                 canvas.drawRoundRect(periodStrip, 8f, 8f, fillPaint)
                 canvas.drawRoundRect(periodStrip, 8f, 8f, strokePaint)
-                val saldoText = "Periode ${periodSaldo.monthLabel}  •  " +
-                    "Saldo Awal: ${formatRupiah(periodSaldo.openingBalance)}  |  " +
-                    "Saldo Akhir: ${formatRupiah(periodSaldo.closingBalance)}"
+                val saldoText = if (periodSaldo != null) {
+                    "Periode ${periodSaldo.monthLabel}  •  " +
+                        "Saldo Awal: ${formatRupiah(periodSaldo.openingBalance)}  |  " +
+                        "Saldo Akhir: ${formatRupiah(periodSaldo.closingBalance)}"
+                } else {
+                    "Saldo Awal Kelas: ${formatRupiah(openingSaldo)}  •  " +
+                        "Mutasi Bersih: ${formatRupiah(summary.totalIncome - summary.totalExpense)}  |  " +
+                        "Saldo Akhir: ${formatRupiah(summary.balance)}"
+                }
                 canvas.drawText(
                     truncateText(saldoText, bodyBoldPaint, CONTENT_WIDTH - 20f),
                     MARGIN_H + 10f,
@@ -481,6 +525,10 @@ object KasPdfExporter {
                 y += 38f
             } else {
                 val dateFmt = SimpleDateFormat("dd/MM/yy HH:mm", idLocale)
+                val amtPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    textSize = 9.6f
+                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                }
                 transactions.forEachIndexed { index, tx ->
                     val hasNotes = tx.notes.isNotBlank() || tx.hasReceipt
                     val rowHeight = if (hasNotes) 35f else 26f
@@ -532,11 +580,7 @@ object KasPdfExporter {
                     )
 
                     val amountStr = (if (tx.isIncome) "+ " else "- ") + tx.formattedAmount
-                    val amtPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        color = if (tx.isIncome) greenColor else redColor
-                        textSize = 9.6f
-                        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                    }
+                    amtPaint.color = if (tx.isIncome) greenColor else redColor
                     canvas.drawText(amountStr, colAmtRightX - amtPaint.measureText(amountStr), baseLineY, amtPaint)
 
                     canvas.drawLine(MARGIN_H, y + rowHeight, PAGE_WIDTH - MARGIN_H, y + rowHeight, strokePaint)
@@ -605,67 +649,68 @@ object KasPdfExporter {
             )
             y += 102f
 
-            // 7. Receipt Attachments Appendix Pages
+            // 7. Receipt Attachments Appendix Pages (streaming 1 bitmap at a time + immediate recycle)
             val txsWithReceipts = transactions.filter { it.hasReceipt }
             if (txsWithReceipts.isNotEmpty() && receiptBitmapLoader != null) {
-                val loadedReceipts = txsWithReceipts.mapNotNull { tx ->
-                    runCatching { receiptBitmapLoader(tx.receiptUri) }
-                        .getOrNull()
-                        ?.takeIf { bmp -> !bmp.isRecycled && bmp.width > 0 && bmp.height > 0 }
-                        ?.let { bmp -> tx to bmp }
-                }
-                if (loadedReceipts.isNotEmpty()) {
+                val dateFmt = SimpleDateFormat("dd MMM yyyy", idLocale)
+                val cardHeight = 345f
+                val cardSpacing = 18f
+                var drawnCount = 0
+                for (tx in txsWithReceipts) {
+                    val bmp = try {
+                        receiptBitmapLoader(tx.receiptUri)
+                            ?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+                    } catch (_: Throwable) {
+                        null
+                    } ?: continue
+
                     try {
-                        val dateFmt = SimpleDateFormat("dd MMM yyyy", idLocale)
-                        loadedReceipts.chunked(2).forEachIndexed { chunkIdx, pair ->
+                        val idxInPage = drawnCount % 2
+                        if (idxInPage == 0) {
                             startNewPage(
-                                continuationTitle = if (chunkIdx == 0) {
-                                    "LAMPIRAN FOTO BUKTI NOTA / STRUK (${loadedReceipts.size} Berkas)"
+                                continuationTitle = if (drawnCount == 0) {
+                                    "LAMPIRAN FOTO BUKTI NOTA / STRUK"
                                 } else {
                                     "LAMPIRAN FOTO BUKTI NOTA / STRUK (Lanjutan)"
                                 }
                             )
-                            val cardHeight = 345f
-                            val cardSpacing = 18f
-                            pair.forEachIndexed { idxInPage, (tx, bmp) ->
-                                val cardTop = y + idxInPage * (cardHeight + cardSpacing)
-                                val cardRect = RectF(MARGIN_H, cardTop, PAGE_WIDTH - MARGIN_H, cardTop + cardHeight)
-                                fillPaint.color = zebraBg
-                                canvas.drawRoundRect(cardRect, 12f, 12f, fillPaint)
-                                canvas.drawRoundRect(cardRect, 12f, 12f, strokePaint)
-
-                                val captionTitle = "${tx.title} • ${tx.formattedAmount}"
-                                val captionMeta = "${dateFmt.format(Date(tx.dateMillis))} • ${KasCategory.fromString(tx.category).displayName}" +
-                                    if (tx.personName.isNotBlank()) " • ${tx.personName}" else ""
-                                canvas.drawText(
-                                    truncateText(captionTitle, bodyBoldPaint, CONTENT_WIDTH - 24f),
-                                    MARGIN_H + 12f,
-                                    cardTop + 22f,
-                                    bodyBoldPaint
-                                )
-                                canvas.drawText(
-                                    truncateText(captionMeta, mutedSmallPaint, CONTENT_WIDTH - 24f),
-                                    MARGIN_H + 12f,
-                                    cardTop + 36f,
-                                    mutedSmallPaint
-                                )
-
-                                val imgBox = RectF(
-                                    MARGIN_H + 14f,
-                                    cardTop + 46f,
-                                    PAGE_WIDTH - MARGIN_H - 14f,
-                                    cardTop + cardHeight - 14f
-                                )
-                                fillPaint.color = Color.WHITE
-                                canvas.drawRect(imgBox, fillPaint)
-                                val dest = fitRectKeepingAspect(bmp.width, bmp.height, imgBox)
-                                canvas.drawBitmap(bmp, Rect(0, 0, bmp.width, bmp.height), dest, null)
-                            }
                         }
+
+                        val cardTop = y + idxInPage * (cardHeight + cardSpacing)
+                        val cardRect = RectF(MARGIN_H, cardTop, PAGE_WIDTH - MARGIN_H, cardTop + cardHeight)
+                        fillPaint.color = zebraBg
+                        canvas.drawRoundRect(cardRect, 12f, 12f, fillPaint)
+                        canvas.drawRoundRect(cardRect, 12f, 12f, strokePaint)
+
+                        val captionTitle = "${tx.title} • ${tx.formattedAmount}"
+                        val captionMeta = "${dateFmt.format(Date(tx.dateMillis))} • ${KasCategory.fromString(tx.category).displayName}" +
+                            if (tx.personName.isNotBlank()) " • ${tx.personName}" else ""
+                        canvas.drawText(
+                            truncateText(captionTitle, bodyBoldPaint, CONTENT_WIDTH - 24f),
+                            MARGIN_H + 12f,
+                            cardTop + 22f,
+                            bodyBoldPaint
+                        )
+                        canvas.drawText(
+                            truncateText(captionMeta, mutedSmallPaint, CONTENT_WIDTH - 24f),
+                            MARGIN_H + 12f,
+                            cardTop + 36f,
+                            mutedSmallPaint
+                        )
+
+                        val imgBox = RectF(
+                            MARGIN_H + 14f,
+                            cardTop + 46f,
+                            PAGE_WIDTH - MARGIN_H - 14f,
+                            cardTop + cardHeight - 14f
+                        )
+                        fillPaint.color = Color.WHITE
+                        canvas.drawRect(imgBox, fillPaint)
+                        val dest = fitRectKeepingAspect(bmp.width, bmp.height, imgBox)
+                        canvas.drawBitmap(bmp, Rect(0, 0, bmp.width, bmp.height), dest, null)
+                        drawnCount++
                     } finally {
-                        loadedReceipts.forEach { (_, bmp) ->
-                            if (!bmp.isRecycled) bmp.recycle()
-                        }
+                        if (!bmp.isRecycled) bmp.recycle()
                     }
                 }
             }
