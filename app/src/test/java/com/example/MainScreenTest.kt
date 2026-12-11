@@ -76,6 +76,10 @@ import kotlinx.coroutines.runBlocking
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.Calendar
+import java.util.Locale
+import java.util.TimeZone
+import org.junit.After
+import org.junit.Before
 
 @OptIn(ExperimentalMaterial3Api::class)
 @RunWith(RobolectricTestRunner::class)
@@ -89,6 +93,20 @@ class MainScreenTest {
 
     @get:Rule
     val composeTestRule = createComposeRule()
+
+    @Before
+    fun setup() {
+        Locale.setDefault(Locale.forLanguageTag("id-ID"))
+        TimeZone.setDefault(TimeZone.getTimeZone("Asia/Jakarta"))
+        KasDatabase.resetInstance()
+    }
+
+    @After
+    fun tearDown() {
+        TestLifecycleHelper.drainAndResetAll()
+        Locale.setDefault(Locale.forLanguageTag("id-ID"))
+        TimeZone.setDefault(TimeZone.getTimeZone("Asia/Jakarta"))
+    }
 
     @Test
     fun balanceCard_and_transactionItem_displayCorrectly() {
@@ -130,7 +148,7 @@ class MainScreenTest {
     @Test
     fun shareReport_includesPaidPayersList() {
         val app = ApplicationProvider.getApplicationContext<Application>()
-        val viewModel = KasViewModel(app)
+        val viewModel = TestLifecycleHelper.track(KasViewModel(app))
         val txs = listOf(
             TransactionEntity(
                 id = 1L,
@@ -330,7 +348,7 @@ class MainScreenTest {
     @Test
     fun monthlyBalanceTrend_computesAndDisplaysInteractiveChart() {
         val app = ApplicationProvider.getApplicationContext<Application>()
-        val viewModel = KasViewModel(app)
+        val viewModel = TestLifecycleHelper.track(KasViewModel(app))
 
         fun millisFor(year: Int, monthZeroBased: Int, day: Int): Long {
             return Calendar.getInstance().apply {
@@ -716,7 +734,7 @@ class MainScreenTest {
         val app = ApplicationProvider.getApplicationContext<Application>()
         app.getSharedPreferences("kas_theme_prefs", Context.MODE_PRIVATE).edit().clear().commit()
 
-        val viewModel = KasViewModel(app)
+        val viewModel = TestLifecycleHelper.track(KasViewModel(app))
         assertFalse(viewModel.isDarkTheme.value)
 
         composeTestRule.setContent {
@@ -738,14 +756,14 @@ class MainScreenTest {
         composeTestRule.onNodeWithContentDescription("Aktifkan mode terang").assertIsDisplayed()
 
         // Persistence across ViewModel recreation (app restart simulation)
-        val recreatedVm = KasViewModel(app)
+        val recreatedVm = TestLifecycleHelper.track(KasViewModel(app))
         assertTrue(recreatedVm.isDarkTheme.value)
 
         // Toggle back to light mode
         composeTestRule.onNodeWithTag("theme_toggle_button").performClick()
         composeTestRule.waitForIdle()
         assertFalse(viewModel.isDarkTheme.value)
-        assertFalse(KasViewModel(app).isDarkTheme.value)
+        assertFalse(TestLifecycleHelper.track(KasViewModel(app)).isDarkTheme.value)
     }
 
     @Test
@@ -1141,7 +1159,7 @@ class MainScreenTest {
             assertEquals(2, syncRows.size)
         }
 
-        val txViewModel = TransactionViewModel(app, repository)
+        val txViewModel = TestLifecycleHelper.track(TransactionViewModel(app, repository))
 
         composeTestRule.setContent {
             MyApplicationTheme(darkTheme = false) {
@@ -1239,7 +1257,7 @@ class MainScreenTest {
         assertEquals(1, atkFromDao.size)
         assertEquals("Beli Spidol WhiteBoard", atkFromDao.first().title)
 
-        val txViewModel = TransactionViewModel(app, repository)
+        val txViewModel = TestLifecycleHelper.track(TransactionViewModel(app, repository))
 
         composeTestRule.setContent {
             MyApplicationTheme(darkTheme = false) {

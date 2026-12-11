@@ -55,6 +55,8 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.util.Calendar
+import java.util.Locale
+import java.util.TimeZone
 import java.util.zip.ZipInputStream
 
 @RunWith(RobolectricTestRunner::class)
@@ -78,6 +80,8 @@ class V240FeaturesTest {
 
     @Before
     fun setup() {
+        Locale.setDefault(Locale.forLanguageTag("id-ID"))
+        TimeZone.setDefault(TimeZone.getTimeZone("Asia/Jakarta"))
         context = ApplicationProvider.getApplicationContext()
         context.getSharedPreferences(DriveBackupManager.PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
         File(context.filesDir, "pre_migration").deleteRecursively()
@@ -91,7 +95,9 @@ class V240FeaturesTest {
 
     @After
     fun tearDown() {
-        KasDatabase.resetInstance()
+        TestLifecycleHelper.drainAndResetAll()
+        Locale.setDefault(Locale.forLanguageTag("id-ID"))
+        TimeZone.setDefault(TimeZone.getTimeZone("Asia/Jakarta"))
     }
 
     private fun buildInMemoryDb(): KasDatabase {
@@ -345,7 +351,7 @@ class V240FeaturesTest {
             posterBitmap.recycle()
 
             // 4. Check shareable text report (uses ViewModel formatter logic without any MemberContactDao access)
-            val vm = KasViewModel(ApplicationProvider.getApplicationContext<android.app.Application>())
+            val vm = TestLifecycleHelper.track(KasViewModel(ApplicationProvider.getApplicationContext<android.app.Application>()))
             val reportText = vm.generateReportText()
             assertFalse(reportText.contains(secretRaw))
             assertFalse(reportText.contains(secret62))

@@ -72,6 +72,8 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Locale
+import java.util.TimeZone
 import java.util.zip.ZipInputStream
 
 @RunWith(RobolectricTestRunner::class)
@@ -98,6 +100,8 @@ class BackupAndMigrationV220Test {
 
     @Before
     fun setup() {
+        Locale.setDefault(Locale.forLanguageTag("id-ID"))
+        TimeZone.setDefault(TimeZone.getTimeZone("Asia/Jakarta"))
         context = ApplicationProvider.getApplicationContext()
         WorkManagerTestInitHelper.initializeTestWorkManager(context)
         context.getSharedPreferences(DriveBackupManager.PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
@@ -111,6 +115,8 @@ class BackupAndMigrationV220Test {
     @After
     fun tearDown() {
         KasDatabase.resetInstance()
+        Locale.setDefault(Locale.forLanguageTag("id-ID"))
+        TimeZone.setDefault(TimeZone.getTimeZone("Asia/Jakarta"))
     }
 
     private fun createSampleJpegFile(file: File, width: Int, height: Int, color: Int): File {

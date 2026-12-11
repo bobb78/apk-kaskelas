@@ -9,6 +9,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 data class DbSnapshotInfo(
     val name: String,
@@ -199,10 +200,16 @@ object DatabaseSafetyManager {
             val parent = File(context.filesDir, folderName).apply {
                 if (!exists()) mkdirs()
             }
-            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
-            val snapshotDir = File(parent, "${stamp}_$label").apply {
-                if (!exists()) mkdirs()
+            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).apply {
+                timeZone = TimeZone.getTimeZone("Asia/Jakarta")
+            }.format(Date())
+            var snapshotDir = File(parent, "${stamp}_$label")
+            var suffix = 1
+            while (snapshotDir.exists()) {
+                snapshotDir = File(parent, "${stamp}_${label}_$suffix")
+                suffix++
             }
+            snapshotDir.mkdirs()
 
             copyIfExists(dbFile, File(snapshotDir, dbFile.name))
             copyIfExists(File("${dbFile.absolutePath}-wal"), File(snapshotDir, "${dbFile.name}-wal"))
@@ -226,7 +233,7 @@ object DatabaseSafetyManager {
     private fun pruneOldSnapshots(parent: File, maxKeep: Int) {
         val dirs = parent.listFiles()
             ?.filter { it.isDirectory }
-            ?.sortedByDescending { it.lastModified() }
+            ?.sortedWith(compareByDescending<File> { it.lastModified() }.thenByDescending { it.name })
             ?: return
         if (dirs.size > maxKeep) {
             dirs.drop(maxKeep).forEach { obsolete ->
@@ -240,7 +247,7 @@ object DatabaseSafetyManager {
         if (!parent.exists() || !parent.isDirectory) return emptyList()
         return parent.listFiles()
             ?.filter { it.isDirectory }
-            ?.sortedByDescending { it.lastModified() }
+            ?.sortedWith(compareByDescending<File> { it.lastModified() }.thenByDescending { it.name })
             ?.map { dir ->
                 val totalSize = dir.listFiles()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L
                 DbSnapshotInfo(

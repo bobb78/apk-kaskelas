@@ -57,7 +57,18 @@ jobs:
           cp debug.keystore ~/.android/debug.keystore
 
       - name: Run Unit & Robolectric Tests
-        run: ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
+        run: ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace --console=plain
+
+      - name: Upload Unit Test Reports on Failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: unit-test-reports
+          path: |
+            app/build/reports/tests/
+            app/build/test-results/
+          retention-days: 14
+          if-no-files-found: ignore
 
       - name: Build Debug & Verify R8 Release Shrinker
         run: |

@@ -46,6 +46,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
 import java.util.Calendar
+import java.util.Locale
+import java.util.TimeZone
 
 @RunWith(RobolectricTestRunner::class)
 @Config(
@@ -66,6 +68,8 @@ class V300MultiClassTest {
 
     @Before
     fun setup() {
+        Locale.setDefault(Locale.forLanguageTag("id-ID"))
+        TimeZone.setDefault(TimeZone.getTimeZone("Asia/Jakarta"))
         context = ApplicationProvider.getApplicationContext()
         context.getSharedPreferences(DriveBackupManager.PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
         File(context.filesDir, "pre_migration").deleteRecursively()
@@ -79,7 +83,9 @@ class V300MultiClassTest {
 
     @After
     fun tearDown() {
-        KasDatabase.resetInstance()
+        TestLifecycleHelper.drainAndResetAll()
+        Locale.setDefault(Locale.forLanguageTag("id-ID"))
+        TimeZone.setDefault(TimeZone.getTimeZone("Asia/Jakarta"))
     }
 
     private fun buildInMemoryDb(): KasDatabase {
@@ -240,7 +246,7 @@ class V300MultiClassTest {
 
     @Test
     fun saldoAwal_increasesBalanceWithoutInflatingIncomeTotals() {
-        val vm = KasViewModel(ApplicationProvider.getApplicationContext<Application>())
+        val vm = TestLifecycleHelper.track(KasViewModel(ApplicationProvider.getApplicationContext<Application>()))
         val mar1 = ymMillis(2026, Calendar.MARCH, 5)
         val apr10 = ymMillis(2026, Calendar.APRIL, 10)
         val txs = listOf(
@@ -461,7 +467,7 @@ class V300MultiClassTest {
                 repo.addMembersToClassSafely(oldClass.id, listOf("Baru")) is RepoActionResult.BlockedByLock
             )
             assertTrue(
-                repo.lockBookToDateSafely(System.currentTimeMillis(), kelasId = oldClass.id) is RepoActionResult.BlockedByLock
+                repo.lockBookToDateSafely(ymMillis(2026, Calendar.MARCH, 10), kelasId = oldClass.id) is RepoActionResult.BlockedByLock
             )
 
             // Reopening old class allows writes & reactivating inactive member

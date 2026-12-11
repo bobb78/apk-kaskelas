@@ -64,6 +64,8 @@ import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowLooper
 import java.io.ByteArrayOutputStream
 import java.io.FileNotFoundException
+import java.util.Locale
+import java.util.TimeZone
 
 @OptIn(ExperimentalMaterial3Api::class)
 @RunWith(RobolectricTestRunner::class)
@@ -84,6 +86,9 @@ class ExtendedFeaturesTest {
 
     @Before
     fun setup() {
+        Locale.setDefault(Locale.forLanguageTag("id-ID"))
+        TimeZone.setDefault(TimeZone.getTimeZone("Asia/Jakarta"))
+        KasDatabase.resetInstance()
         context = ApplicationProvider.getApplicationContext()
         WorkManagerTestInitHelper.initializeTestWorkManager(context)
         database = Room.inMemoryDatabaseBuilder(context, KasDatabase::class.java)
@@ -94,7 +99,11 @@ class ExtendedFeaturesTest {
 
     @After
     fun tearDown() {
-        database.close()
+        TestLifecycleHelper.drainAndResetAll {
+            database.close()
+        }
+        Locale.setDefault(Locale.forLanguageTag("id-ID"))
+        TimeZone.setDefault(TimeZone.getTimeZone("Asia/Jakarta"))
     }
 
     @Test
@@ -141,7 +150,7 @@ class ExtendedFeaturesTest {
     @Test
     fun receiptBadge_displaysWhenTransactionHasReceipt_andUndoRestoresDeletedEntry() {
         val app = context.applicationContext as Application
-        val txVm = TransactionViewModel(app, repository)
+        val txVm = TestLifecycleHelper.track(TransactionViewModel(app, repository))
         val sampleTx = TransactionEntity(
             id = 99L,
             type = TransactionType.PENGELUARAN.name,
@@ -161,7 +170,7 @@ class ExtendedFeaturesTest {
 
         var deleteDone = false
         txVm.deleteTransaction(insertedList.first()) { _, _ -> deleteDone = true }
-        val deleteDeadline = System.currentTimeMillis() + 5000L
+        val deleteDeadline = System.currentTimeMillis() + 10_000L
         while (System.currentTimeMillis() < deleteDeadline) {
             ShadowLooper.idleMainLooper()
             if (deleteDone && runBlocking { repository.allTransactions.first().isEmpty() }) {
@@ -174,7 +183,7 @@ class ExtendedFeaturesTest {
 
         var restoredItem: TransactionEntity? = null
         txVm.undoLastDelete { restoredItem = it }
-        val undoDeadline = System.currentTimeMillis() + 5000L
+        val undoDeadline = System.currentTimeMillis() + 10_000L
         while (System.currentTimeMillis() < undoDeadline) {
             ShadowLooper.idleMainLooper()
             if (restoredItem != null && runBlocking { repository.allTransactions.first().size == 1 }) break
@@ -380,7 +389,7 @@ class ExtendedFeaturesTest {
     @Test
     fun reportScreen_and_reminderMatrix_areImmediatelyAccessible() {
         val app = context.applicationContext as Application
-        val kasVm = KasViewModel(app)
+        val kasVm = TestLifecycleHelper.track(KasViewModel(app))
         var sigClicked = false
         var posterClicked = false
         var pdfSheetClicked = false

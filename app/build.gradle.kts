@@ -59,6 +59,9 @@ android {
       isIncludeAndroidResources = true
       all { test ->
         test.maxHeapSize = "2048m"
+        test.systemProperty("user.language", "id")
+        test.systemProperty("user.country", "ID")
+        test.systemProperty("user.timezone", "Asia/Jakarta")
         // Use Google Cloud Storage Maven Central mirror to avoid repo1.maven.org HTTP 429 rate-limits on CI
         test.systemProperty(
           "robolectric.dependency.repo.url",
@@ -69,6 +72,13 @@ android {
           "robolectric.dependency.repo.id",
           System.getProperty("robolectric.dependency.repo.id") ?: "gcs-maven-central"
         )
+        test.testLogging {
+          events(org.gradle.api.tasks.testing.logging.TestLogEvent.FAILED)
+          exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+          showExceptions = true
+          showCauses = true
+          showStackTraces = true
+        }
       }
     }
   }

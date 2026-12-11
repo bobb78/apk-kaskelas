@@ -76,6 +76,7 @@ import java.io.IOException
 import java.util.Calendar
 import java.util.Locale
 import java.util.Random
+import java.util.TimeZone
 import java.util.UUID
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -103,6 +104,8 @@ class V301HardeningTest {
 
     @Before
     fun setup() {
+        Locale.setDefault(Locale.forLanguageTag("id-ID"))
+        TimeZone.setDefault(TimeZone.getTimeZone("Asia/Jakarta"))
         context = ApplicationProvider.getApplicationContext()
         LocalDiagnosticsLogger.clear(context)
         context.getSharedPreferences(DriveBackupManager.PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
@@ -116,8 +119,9 @@ class V301HardeningTest {
 
     @After
     fun tearDown() {
-        KasDatabase.resetInstance()
+        TestLifecycleHelper.drainAndResetAll()
         Locale.setDefault(Locale.forLanguageTag("id-ID"))
+        TimeZone.setDefault(TimeZone.getTimeZone("Asia/Jakarta"))
     }
 
     private fun readXmlResourceEntries(resId: Int): List<Pair<String, Map<String, String>>> {
@@ -280,7 +284,7 @@ class V301HardeningTest {
             kelasIdFilter = 1L
         )
         val activeScopedCls1 = KasDomainCalculator.filterTransactions(allTxs, kelasIdFilter = 1L)
-        val vm = KasViewModel(ApplicationProvider.getApplicationContext())
+        val vm = TestLifecycleHelper.track(KasViewModel(ApplicationProvider.getApplicationContext()))
         val analytics = vm.computeAnalytics(activeScopedCls1, sum = expectedCls1, openingSaldo = openingCls1)
         val monthly = vm.computeMonthlyTrends(activeScopedCls1, openingSaldo = openingCls1)
 
@@ -366,14 +370,17 @@ class V301HardeningTest {
             KelasEntity(uuid = "cls-widget-uuid", nama = "XI IPA 2", tahunAjaran = "2025/2026", saldoAwal = 100_000L)
         )
         com.example.data.ActiveClassStore.setActiveClassId(app, clsId)
-        val now = System.currentTimeMillis()
+        val fixedNow = Calendar.getInstance(TimeZone.getTimeZone("Asia/Jakarta")).apply {
+            clear()
+            set(2026, Calendar.MARCH, 15, 12, 0, 0)
+        }.timeInMillis
         db.transactionDao().insertTransaction(
             TransactionEntity(
                 type = TransactionType.PEMASUKAN.name,
                 title = "Kas Widget In",
                 amount = 45_000L,
                 category = KasCategory.IURAN_MINGGUAN.name,
-                dateMillis = now,
+                dateMillis = fixedNow,
                 personName = "Andi",
                 kelasId = clsId
             )
@@ -384,12 +391,12 @@ class V301HardeningTest {
                 title = "Kas Widget Out",
                 amount = 15_000L,
                 category = KasCategory.ATK_KELAS.name,
-                dateMillis = now,
+                dateMillis = fixedNow,
                 personName = "Bendahara",
                 kelasId = clsId
             )
         )
-        val snap = KasWidgetDataLoader.load(app)
+        val snap = KasWidgetDataLoader.load(app, nowMillis = fixedNow)
         assertEquals(130_000L, snap.balance)
         assertEquals(45_000L, snap.monthIncome)
         assertEquals(15_000L, snap.monthExpense)
@@ -397,17 +404,22 @@ class V301HardeningTest {
 
     @Test
     fun resilience_nonIndonesianLocales_negativeBalance_leapYear_and_week5Matrix() {
-        // Negative balance formatting in US and Arabic-Egypt locales stays Indonesian format "-Rp 50.000"
-        Locale.setDefault(Locale.US)
-        assertEquals("-Rp 50.000", formatRupiah(-50_000L))
-        assertEquals("Rp 1.250.000", formatRupiah(1_250_000L))
-        assertEquals("Rp 1,5jt", formatRupiahCompact(1_500_000L))
-        assertEquals("-Rp 50rb", formatRupiahCompact(-50_000L))
+        val previousLocale = Locale.getDefault()
+        try {
+            // Negative balance formatting in US and Arabic-Egypt locales stays Indonesian format "-Rp 50.000"
+            Locale.setDefault(Locale.US)
+            assertEquals("-Rp 50.000", formatRupiah(-50_000L))
+            assertEquals("Rp 1.250.000", formatRupiah(1_250_000L))
+            assertEquals("Rp 1,5jt", formatRupiahCompact(1_500_000L))
+            assertEquals("-Rp 50rb", formatRupiahCompact(-50_000L))
 
-        val arabicLocale = Locale.forLanguageTag("ar-EG")
-        Locale.setDefault(arabicLocale)
-        assertEquals("-Rp 50.000", formatRupiah(-50_000L))
-        assertEquals("Rp 125.000", formatRupiah(125_000L))
+            val arabicLocale = Locale.forLanguageTag("ar-EG")
+            Locale.setDefault(arabicLocale)
+            assertEquals("-Rp 50.000", formatRupiah(-50_000L))
+            assertEquals("Rp 125.000", formatRupiah(125_000L))
+        } finally {
+            Locale.setDefault(previousLocale)
+        }
 
         // Leap year 2024-02-29 end-of-month boundary & negative closing saldo
         val leapYm = YearMonthKey(2024, Calendar.FEBRUARY)

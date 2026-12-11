@@ -13,7 +13,10 @@ import com.example.data.KelasEntity
 import com.example.data.RepoActionResult
 import com.example.data.TransactionEntity
 import com.example.data.TransactionType
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -51,6 +54,20 @@ class TransactionViewModel(
         repository = KasRepository.fromDatabase(application, KasDatabase.getDatabase(application))
     )
 
+    private val lifecycleJob = SupervisorJob(viewModelScope.coroutineContext[Job])
+    private val txScope = CoroutineScope(viewModelScope.coroutineContext + lifecycleJob)
+
+    override fun onCleared() {
+        super.onCleared()
+        lifecycleJob.cancel()
+    }
+
+    internal fun clearForTest() {
+        lifecycleJob.cancel()
+    }
+
+    internal fun hasActiveJobs(): Boolean = lifecycleJob.children.any { it.isActive }
+
     val searchQuery = MutableStateFlow("")
     val selectedFilterType = MutableStateFlow(FilterType.ALL)
     val selectedCategoryFilter = MutableStateFlow<String?>(null)
@@ -63,7 +80,7 @@ class TransactionViewModel(
     val activeClassId: StateFlow<Long> = (
         if (repository.hasMultiClassDao()) ActiveClassStore.observeActiveClassId(application) else flowOf(1L)
         ).stateIn(
-            scope = viewModelScope,
+            scope = txScope,
             started = SharingStarted.Eagerly,
             initialValue = 1L
         )
@@ -71,7 +88,7 @@ class TransactionViewModel(
     val activeClass: StateFlow<KelasEntity?> = activeClassId
         .flatMapLatest { id -> repository.observeClassById(id) }
         .stateIn(
-            scope = viewModelScope,
+            scope = txScope,
             started = SharingStarted.Eagerly,
             initialValue = null
         )
@@ -83,7 +100,7 @@ class TransactionViewModel(
             repository.bookLockState
         }
         ).stateIn(
-            scope = viewModelScope,
+            scope = txScope,
             started = SharingStarted.Eagerly,
             initialValue = null
         )
@@ -98,7 +115,7 @@ class TransactionViewModel(
             _hasLoadedFromRoom.value = true
             list
         }.stateIn(
-            scope = viewModelScope,
+            scope = txScope,
             started = SharingStarted.Eagerly,
             initialValue = emptyList()
         )
@@ -106,7 +123,7 @@ class TransactionViewModel(
     val summary: StateFlow<KasSummary> = combine(transactions, activeClass) { txList, cls ->
         computeSummary(txList, cls?.saldoAwal ?: 0L)
     }.stateIn(
-        scope = viewModelScope,
+        scope = txScope,
         started = SharingStarted.Eagerly,
         initialValue = KasSummary()
     )
@@ -114,7 +131,7 @@ class TransactionViewModel(
     val totalBalance: StateFlow<Long> = summary
         .map { it.balance }
         .stateIn(
-            scope = viewModelScope,
+            scope = txScope,
             started = SharingStarted.Eagerly,
             initialValue = 0L
         )
@@ -122,7 +139,7 @@ class TransactionViewModel(
     val totalIncome: StateFlow<Long> = summary
         .map { it.totalIncome }
         .stateIn(
-            scope = viewModelScope,
+            scope = txScope,
             started = SharingStarted.Eagerly,
             initialValue = 0L
         )
@@ -130,7 +147,7 @@ class TransactionViewModel(
     val totalExpense: StateFlow<Long> = summary
         .map { it.totalExpense }
         .stateIn(
-            scope = viewModelScope,
+            scope = txScope,
             started = SharingStarted.Eagerly,
             initialValue = 0L
         )
@@ -148,7 +165,7 @@ class TransactionViewModel(
             categoryFilter = categoryFilter
         )
     }.stateIn(
-        scope = viewModelScope,
+        scope = txScope,
         started = SharingStarted.Eagerly,
         initialValue = emptyList()
     )
@@ -156,7 +173,7 @@ class TransactionViewModel(
     val filteredSummary: StateFlow<KasSummary> = filteredTransactions
         .map { computeSummary(it) }
         .stateIn(
-            scope = viewModelScope,
+            scope = txScope,
             started = SharingStarted.Eagerly,
             initialValue = KasSummary()
         )
@@ -175,7 +192,7 @@ class TransactionViewModel(
             transactionCount = currentSummary.totalCount
         )
     }.stateIn(
-        scope = viewModelScope,
+        scope = txScope,
         started = SharingStarted.Eagerly,
         initialValue = TransactionDashboardUiState()
     )
@@ -282,7 +299,7 @@ class TransactionViewModel(
         receiptUri: String = "",
         onResult: ((Boolean, String) -> Unit)? = null
     ) {
-        viewModelScope.launch {
+        txScope.launch {
             val entity = TransactionEntity(
                 type = type.name,
                 title = title.trim(),
@@ -316,7 +333,7 @@ class TransactionViewModel(
         transaction: TransactionEntity,
         onResult: ((Boolean, String) -> Unit)? = null
     ) {
-        viewModelScope.launch {
+        txScope.launch {
             when (val res = repository.updateTransactionSafely(transaction)) {
                 is RepoActionResult.Success -> {
                     DriveBackupManager.scheduleDebouncedBackupOnDataChange(getApplication())
@@ -339,7 +356,7 @@ class TransactionViewModel(
         transaction: TransactionEntity,
         onResult: ((Boolean, String) -> Unit)? = null
     ) {
-        viewModelScope.launch {
+        txScope.launch {
             when (val res = repository.softDeleteTransactionSafely(transaction)) {
                 is RepoActionResult.Success -> {
                     _lastDeletedTransaction.value = res.data
@@ -361,7 +378,7 @@ class TransactionViewModel(
     fun undoLastDelete(onRestored: (TransactionEntity) -> Unit = {}) {
         val toRestore = _lastDeletedTransaction.value ?: return
         _lastDeletedTransaction.value = null
-        viewModelScope.launch {
+        txScope.launch {
             when (val res = repository.restoreFromTrashSafely(toRestore.id, fromUndo = true)) {
                 is RepoActionResult.Success -> {
                     DriveBackupManager.scheduleDebouncedBackupOnDataChange(getApplication())

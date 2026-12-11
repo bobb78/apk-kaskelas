@@ -57,6 +57,8 @@ import org.robolectric.annotation.GraphicsMode
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.Calendar
+import java.util.Locale
+import java.util.TimeZone
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -82,6 +84,8 @@ class AuditAccuracyV230Test {
 
     @Before
     fun setup() {
+        Locale.setDefault(Locale.forLanguageTag("id-ID"))
+        TimeZone.setDefault(TimeZone.getTimeZone("Asia/Jakarta"))
         context = ApplicationProvider.getApplicationContext()
         context.getSharedPreferences(DriveBackupManager.PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
         File(context.filesDir, "pre_migration").deleteRecursively()
@@ -94,6 +98,8 @@ class AuditAccuracyV230Test {
     @After
     fun tearDown() {
         KasDatabase.resetInstance()
+        Locale.setDefault(Locale.forLanguageTag("id-ID"))
+        TimeZone.setDefault(TimeZone.getTimeZone("Asia/Jakarta"))
     }
 
     private fun buildInMemoryDb(): KasDatabase {
@@ -674,7 +680,7 @@ class AuditAccuracyV230Test {
                             amount = 15_000L,
                             category = KasCategory.ATK_KELAS.name,
                             dateMillis = ymMillis(2026, Calendar.MARCH, 8),
-                            deletedAt = System.currentTimeMillis()
+                            deletedAt = ymMillis(2026, Calendar.MARCH, 9)
                         )
                     ),
                     onNavigateBack = {},

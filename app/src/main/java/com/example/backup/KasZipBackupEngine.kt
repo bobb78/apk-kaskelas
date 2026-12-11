@@ -25,6 +25,7 @@ import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
@@ -322,11 +323,19 @@ object KasZipBackupEngine {
         val dir = File(context.filesDir, LOCAL_BACKUPS_DIR).apply {
             if (!exists()) mkdirs()
         }
-        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(timestampMillis))
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("Asia/Jakarta")
+        }.format(Date(timestampMillis))
         val suffix = if (isEncrypted) "_enc.zip" else ".zip"
         var outFile = File(dir, "KasKelas_Backup_$stamp$suffix")
         if (outFile.exists()) {
-            outFile = File(dir, "KasKelas_Backup_${stamp}_${timestampMillis % 1000}$suffix")
+            var seq = 1
+            val msPart = (timestampMillis % 1000).toString().padStart(3, '0')
+            outFile = File(dir, "KasKelas_Backup_${stamp}_$msPart$suffix")
+            while (outFile.exists()) {
+                outFile = File(dir, "KasKelas_Backup_${stamp}_${msPart}_$seq$suffix")
+                seq++
+            }
         }
         return outFile
     }
@@ -341,7 +350,7 @@ object KasZipBackupEngine {
                     !it.name.endsWith(".tmp", ignoreCase = true) &&
                     (it.name.endsWith(".zip", ignoreCase = true) || it.name.endsWith(".json", ignoreCase = true))
             }
-            ?.sortedByDescending { it.lastModified() }
+            ?.sortedWith(compareByDescending<File> { it.lastModified() }.thenByDescending { it.name })
             ?.map { file ->
                 val header = ByteArray(16)
                 val readCount = runCatching {
@@ -366,7 +375,7 @@ object KasZipBackupEngine {
                     !it.name.startsWith(".") &&
                     !it.name.endsWith(".tmp", ignoreCase = true)
             }
-            ?.sortedByDescending { it.lastModified() }
+            ?.sortedWith(compareByDescending<File> { it.lastModified() }.thenByDescending { it.name })
             ?: return
         if (files.size > maxKeep) {
             files.drop(maxKeep).forEach { it.delete() }

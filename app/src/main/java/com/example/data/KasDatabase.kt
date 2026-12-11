@@ -49,6 +49,9 @@ abstract class KasDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: KasDatabase? = null
 
+        @Volatile
+        private var INSTANCE_PATH: String? = null
+
         val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
@@ -753,15 +756,30 @@ abstract class KasDatabase : RoomDatabase() {
         )
 
         fun getDatabase(context: Context, scope: CoroutineScope? = null): KasDatabase {
-            return INSTANCE ?: synchronized(this) {
-                INSTANCE ?: run {
+            val appContext = context.applicationContext ?: context
+            val dbFile = appContext.getDatabasePath(DATABASE_NAME)
+            val targetPath = runCatching { dbFile.canonicalPath }.getOrDefault(dbFile.absolutePath)
+            val existing = INSTANCE
+            if (existing != null && INSTANCE_PATH == targetPath && existing.isOpen) {
+                return existing
+            }
+            return synchronized(this) {
+                val current = INSTANCE
+                if (current != null && INSTANCE_PATH == targetPath && current.isOpen) {
+                    current
+                } else {
+                    if (current != null) {
+                        runCatching { current.close() }
+                        INSTANCE = null
+                        INSTANCE_PATH = null
+                    }
                     DatabaseSafetyManager.prepareDatabaseBeforeOpen(
-                        context = context.applicationContext,
+                        context = appContext,
                         dbName = DATABASE_NAME,
                         targetVersion = DATABASE_VERSION
                     )
                     val instance = Room.databaseBuilder(
-                        context.applicationContext,
+                        appContext,
                         KasDatabase::class.java,
                         DATABASE_NAME
                     )
@@ -782,6 +800,7 @@ abstract class KasDatabase : RoomDatabase() {
                         })
                         .build()
                     INSTANCE = instance
+                    INSTANCE_PATH = targetPath
                     instance
                 }
             }
@@ -793,6 +812,7 @@ abstract class KasDatabase : RoomDatabase() {
             synchronized(this) {
                 runCatching { INSTANCE?.close() }
                 INSTANCE = null
+                INSTANCE_PATH = null
             }
         }
     }

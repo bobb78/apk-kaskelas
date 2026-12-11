@@ -60,9 +60,11 @@ data class KasWidgetSnapshot(
 object KasWidgetDataLoader {
     private val idLocale = Locale.forLanguageTag("id-ID")
 
-    suspend fun load(context: Context): KasWidgetSnapshot = withContext(Dispatchers.IO) {
-        val now = System.currentTimeMillis()
-        val ym = YearMonthKey.fromMillis(now)
+    suspend fun load(
+        context: Context,
+        nowMillis: Long = System.currentTimeMillis()
+    ): KasWidgetSnapshot = withContext(Dispatchers.IO) {
+        val ym = YearMonthKey.fromMillis(nowMillis)
 
         val db = runCatching { KasDatabase.getDatabase(context) }.getOrNull()
         val activeKelasId = runCatching {
