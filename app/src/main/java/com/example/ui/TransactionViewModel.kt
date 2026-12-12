@@ -66,7 +66,7 @@ class TransactionViewModel(
         lifecycleJob.cancel()
     }
 
-    internal fun hasActiveJobs(): Boolean = lifecycleJob.children.any { it.isActive }
+    internal fun hasActiveJobs(): Boolean = !lifecycleJob.isCompleted || lifecycleJob.children.any { !it.isCompleted }
 
     val searchQuery = MutableStateFlow("")
     val selectedFilterType = MutableStateFlow(FilterType.ALL)

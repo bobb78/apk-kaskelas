@@ -25,6 +25,8 @@ object TestLifecycleHelper {
     }
 
     fun drainAndResetAll(beforeResetDb: () -> Unit = {}) {
+        runCatching { Shadows.shadowOf(Looper.getMainLooper()).idle() }
+        com.example.widget.KasWidgetUpdater.cancelPendingForTest()
         trackedViewModels.forEach { vm ->
             when (vm) {
                 is KasViewModel -> vm.clearForTest()
@@ -34,14 +36,15 @@ object TestLifecycleHelper {
         val deadline = System.currentTimeMillis() + 5_000L
         while (System.currentTimeMillis() < deadline) {
             runCatching { Shadows.shadowOf(Looper.getMainLooper()).idle() }
-            val anyActive = trackedViewModels.any { vm ->
-                when (vm) {
-                    is KasViewModel -> vm.hasActiveJobs()
-                    is TransactionViewModel -> vm.hasActiveJobs()
-                    else -> false
+            val anyPending = com.example.widget.KasWidgetUpdater.hasActiveJobsForTest() ||
+                trackedViewModels.any { vm ->
+                    when (vm) {
+                        is KasViewModel -> vm.hasActiveJobs()
+                        is TransactionViewModel -> vm.hasActiveJobs()
+                        else -> false
+                    }
                 }
-            }
-            if (!anyActive) break
+            if (!anyPending) break
             Thread.sleep(5)
         }
         runCatching { Shadows.shadowOf(Looper.getMainLooper()).idle() }

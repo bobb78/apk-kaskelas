@@ -93,10 +93,10 @@ object ReceiptImageStorage {
         return try {
             if (pathOrUri.startsWith("content://") || pathOrUri.startsWith("file://")) {
                 if (context == null) return false
-                context.contentResolver.openAssetFileDescriptor(Uri.parse(pathOrUri), "r")?.use {
-                    true
-                } ?: context.contentResolver.openInputStream(Uri.parse(pathOrUri))?.use {
-                    true
+                context.contentResolver.openAssetFileDescriptor(Uri.parse(pathOrUri), "r")?.use { afd ->
+                    afd.createInputStream().use { it.read() >= 0 }
+                } ?: context.contentResolver.openInputStream(Uri.parse(pathOrUri))?.use { stream ->
+                    stream.read() >= 0
                 } ?: false
             } else {
                 val file = File(pathOrUri)
@@ -193,17 +193,36 @@ object ReceiptImageStorage {
     private fun decodeScaledBitmapFromUri(context: Context, uri: Uri, maxDim: Int): Bitmap? {
         return try {
             val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            val openedBounds = context.contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, boundsOpts)
-                true
+            val openedBounds = context.contentResolver.openInputStream(uri)?.use { rawStream ->
+                val bis = java.io.BufferedInputStream(rawStream, 8192)
+                bis.mark(64)
+                val firstByte = bis.read()
+                if (firstByte < 0) {
+                    false
+                } else {
+                    bis.reset()
+                    BitmapFactory.decodeStream(bis, null, boundsOpts)
+                    true
+                }
             } ?: false
             if (!openedBounds || boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) {
                 return null
             }
             val sampleSize = calculateInSampleSize(boundsOpts.outWidth, boundsOpts.outHeight, maxDim)
-            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-            context.contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, decodeOpts)
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+            context.contentResolver.openInputStream(uri)?.use { rawStream ->
+                val bis = java.io.BufferedInputStream(rawStream, 8192)
+                bis.mark(64)
+                val firstByte = bis.read()
+                if (firstByte < 0) {
+                    null
+                } else {
+                    bis.reset()
+                    BitmapFactory.decodeStream(bis, null, decodeOpts)
+                }
             }?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
         } catch (_: Throwable) {
             null

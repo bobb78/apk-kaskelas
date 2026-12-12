@@ -145,7 +145,7 @@ class KasViewModel(application: Application) : AndroidViewModel(application) {
         lifecycleJob.cancel()
     }
 
-    internal fun hasActiveJobs(): Boolean = lifecycleJob.children.any { it.isActive }
+    internal fun hasActiveJobs(): Boolean = !lifecycleJob.isCompleted || lifecycleJob.children.any { !it.isCompleted }
 
     // Multi-Class / Tahun Ajaran State (v3.0.0)
     val allClasses: StateFlow<List<KelasEntity>> = repository.allClasses.stateIn(

@@ -148,6 +148,16 @@ object KasWidgetUpdater {
             runCatching { KasBalanceWidget4x2().updateAll(appCtx) }
         }
     }
+
+    internal fun cancelPendingForTest() {
+        val job = scope.coroutineContext[kotlinx.coroutines.Job] ?: return
+        job.children.forEach { it.cancel() }
+    }
+
+    internal fun hasActiveJobsForTest(): Boolean {
+        val job = scope.coroutineContext[kotlinx.coroutines.Job] ?: return false
+        return job.children.any { !it.isCompleted }
+    }
 }
 
 @Keep
